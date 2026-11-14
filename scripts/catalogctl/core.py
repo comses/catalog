@@ -14,7 +14,6 @@ from .common import CatalogError, atomic_json, log, read_json, require_json, sha
 from .layout import HostConfig, Layout
 from .runner import Runner
 
-
 # Lock nesting per process, so one phase can call another while holding the host lock once.
 _LOCK_DEPTH: dict[Path, int] = {}
 

@@ -10,11 +10,10 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from __future__ import print_function
 
-from pathlib import Path
-
 import configparser
 import logging
 import os
+from pathlib import Path
 
 from django.contrib.messages import constants as messages
 

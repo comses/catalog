@@ -8,6 +8,15 @@ are written as SimpleTestCase so no test database is required.
 
 from unittest import mock
 
+from citation.models import (
+    Author,
+    Container,
+    ModelDocumentation,
+    Platform,
+    Publication,
+    Sponsor,
+    Tag,
+)
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
@@ -19,16 +28,6 @@ from elastic_transport import ObjectApiResponse
 from elasticsearch import BadRequestError, NotFoundError
 from elasticsearch.helpers import BulkIndexError
 from elasticsearch_dsl import Document
-
-from citation.models import (
-    Author,
-    Container,
-    ModelDocumentation,
-    Platform,
-    Publication,
-    Sponsor,
-    Tag,
-)
 
 from catalog.core import search_indexes
 from catalog.core.search_indexes import (
@@ -43,8 +42,8 @@ from catalog.core.search_indexes import (
     SponsorDoc,
     TagDoc,
     _index_doc_count,
-    build_document_generation,
     build_curator_publication_search,
+    build_document_generation,
     bulk_index_all,
     generation_index_name,
     get_es_client,

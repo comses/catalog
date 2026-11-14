@@ -1,8 +1,9 @@
 import csv
 from io import StringIO
 
-from citation import models
 from citation.export_data import CSV_DEFAULT_HEADER
+
+from citation import models
 
 from .common import BaseTest
 

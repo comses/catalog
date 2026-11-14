@@ -7,11 +7,11 @@ from pathlib import Path
 from unittest import mock
 
 import psycopg2
-from psycopg2 import sql
-from django.db import DatabaseError, connection, connections, transaction
-from django.contrib.auth import get_user_model
-from django.test import TransactionTestCase, override_settings
 from citation.models import Container, Publication
+from django.contrib.auth import get_user_model
+from django.db import DatabaseError, connection, connections, transaction
+from django.test import TransactionTestCase, override_settings
+from psycopg2 import sql
 
 from catalog.core import backups
 

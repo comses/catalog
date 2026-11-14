@@ -1,8 +1,5 @@
 from unittest import mock
 
-from elasticsearch import NotFoundError
-from elasticsearch.helpers import BulkIndexError
-
 from citation.models import (
     AuditCommand,
     AuditLog,
@@ -12,6 +9,8 @@ from citation.models import (
     PublicationAuthors,
 )
 from citation.serializers import PublicationSerializer
+from elasticsearch import NotFoundError
+from elasticsearch.helpers import BulkIndexError
 
 from catalog.core.search_indexes import (
     _curator_contributor_data,

@@ -1,14 +1,13 @@
 import re
 
+from citation.models import Author, Container, Platform, Sponsor, Tag
+from citation.util import render_sanitized_markdown
 from django import template
+from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.forms import CheckboxInput
-from django.conf import settings
 from django.template.loader import get_template
-
-from citation.models import Author, Platform, Sponsor, Tag, Container
-from citation.util import render_sanitized_markdown
 
 register = template.Library()
 

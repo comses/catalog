@@ -35,6 +35,7 @@ This rejects invalid or unsupported archive headers; it does not guarantee that 
 Run the release checks with:
 
 ```sh
+make lint format-check
 make check
 make migrations-check
 make cite-check
@@ -42,6 +43,12 @@ make cite-migrations-check
 make test-all
 make deploy-controller-test
 ```
+
+Use `make format` to format Catalog's Python code with Ruff and `make lint` to check lint rules and import order.
+Use `make lint-fix` to apply Ruff's safe lint fixes, then run `make format`.
+Ruff excludes historical migrations and the Citation submodule; use `make cite-format` for Citation.
+After changing Python dependencies in `pyproject.toml`, run `make lock` to update `uv.lock`.
+Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to omit recorded formatting commits from local Git blame.
 
 ## Deployment
 

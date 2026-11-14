@@ -1,6 +1,6 @@
-from .base import *
-
 from importlib.util import find_spec
+
+from .base import *
 
 DEBUG = True
 

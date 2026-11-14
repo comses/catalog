@@ -4,10 +4,10 @@ from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
 
+from citation.models import Publication
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 
-from citation.models import Publication
 from .common import BaseTest
 
 logger = logging.getLogger(__name__)

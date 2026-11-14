@@ -9,7 +9,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 DIGEST = "sha256:" + "a" * 64
 MANIFEST = json.dumps({"image": f"ghcr.io/comses/catalog@{DIGEST}"})

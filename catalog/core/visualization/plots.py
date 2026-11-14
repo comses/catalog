@@ -2,11 +2,9 @@ import textwrap
 
 import pandas as pd
 import plotly.graph_objs as go
-
+from citation.models import Publication
 from django.db import models
 from plotly.subplots import make_subplots
-
-from citation.models import Publication
 
 
 def get_publication_queryset(pks):

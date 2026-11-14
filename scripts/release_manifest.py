@@ -18,7 +18,6 @@ from typing import Any
 from catalogctl.constants import MANIFEST_KIND, MANIFEST_SCHEMA_VERSION
 from catalogctl.manifest import load_manifest, validate_image
 
-
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = (
     "citation",

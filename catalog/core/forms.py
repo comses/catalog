@@ -2,23 +2,22 @@ import logging
 from collections import namedtuple
 
 import requests
+from citation.models import (
+    Author,
+    AuthorCorrespondenceLog,
+    Container,
+    Platform,
+    Publication,
+    Sponsor,
+    Submitter,
+    SuggestedPublication,
+    Tag,
+)
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.models import User
 from django.forms import Form, ModelForm
 from django.utils.translation import gettext_lazy as _
-
-from citation.models import (
-    Author,
-    Container,
-    Platform,
-    Publication,
-    Sponsor,
-    Tag,
-    SuggestedPublication,
-    Submitter,
-    AuthorCorrespondenceLog,
-)
 
 from .search_indexes import build_curator_publication_search
 

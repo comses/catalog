@@ -42,6 +42,9 @@ jobs:
       - name: Prepare development stack
         run: make bootstrap cite-config
 
+      - name: Check Python lint and formatting
+        run: make lint format-check
+
       - name: Validate scripts and deployment controller
         run: make ci-check
 

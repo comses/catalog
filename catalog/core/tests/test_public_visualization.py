@@ -1,9 +1,8 @@
 from unittest import mock
 
+from citation.models import Container, Publication
 from django.core.cache import cache
 from django.test import override_settings
-
-from citation.models import Container, Publication
 
 from .common import BaseTest
 

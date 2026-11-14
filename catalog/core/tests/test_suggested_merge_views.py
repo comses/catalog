@@ -1,6 +1,5 @@
-from django.contrib.contenttypes.models import ContentType
-
 from citation.models import Author, Submitter, SuggestedMerge
+from django.contrib.contenttypes.models import ContentType
 
 from .common import BaseTest
 

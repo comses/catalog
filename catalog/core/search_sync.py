@@ -1,6 +1,5 @@
-from django.dispatch import receiver
-
 from citation.signals import publications_changed
+from django.dispatch import receiver
 
 from .search_indexes import refresh_search_documents
 

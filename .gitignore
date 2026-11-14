@@ -33,6 +33,7 @@ catalog/settings/local.py
 *.pot
 *.pyc
 __pycache__/
+.ruff_cache/
 local_settings.py
 db.sqlite3
 media

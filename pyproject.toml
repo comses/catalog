@@ -66,6 +66,7 @@ dev = [
   "ipython",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "invoke~=3.0.3",
+  "ruff==0.16.3",
 ]
 
 [tool.uv.sources]
@@ -73,3 +74,16 @@ citation = { path = "citation", editable = true }
 
 [tool.setuptools.packages.find]
 include = ["catalog*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["citation", "**/migrations/**"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Django settings inherit the complete settings namespace from base.py.
+"catalog/settings/{dev,prod}.py" = ["F403", "F405"]

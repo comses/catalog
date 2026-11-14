@@ -1,11 +1,11 @@
 import logging
 
 import pandas as pd
+from citation.models import CodeArchiveUrl, Publication, PublicationAuthors, PublicationPlatforms, PublicationSponsors
 from django.core.cache import cache
 from django_pandas.io import read_frame
 
 from catalog.core.search_indexes import PublicationDocSearch
-from citation.models import Publication, PublicationAuthors, PublicationPlatforms, PublicationSponsors, CodeArchiveUrl
 
 logger = logging.getLogger("data_access")
 

@@ -2,23 +2,55 @@ import json
 import logging
 import time
 from collections import Counter, defaultdict
-from datetime import timedelta, datetime
+from datetime import datetime, timedelta
 from hashlib import sha1
 from operator import attrgetter
 
+from citation.export_data import PublicationCSVExporter
+from citation.graphviz.data import (
+    generate_aggregated_code_archived_platform_data,
+    generate_aggregated_distribution_data,
+    generate_network_graph,
+    publication_ids_for_filters,
+)
+from citation.graphviz.globals import CacheNames, RelationClassifier
+from citation.models import (
+    SUGGESTED_MERGE_MODEL_NAMES,
+    AuthorCorrespondenceLog,
+    Container,
+    ModelDocumentation,
+    Platform,
+    Publication,
+    Sponsor,
+    Submitter,
+    SuggestedMerge,
+    Tag,
+)
+from citation.serializers import (
+    AuthorAggregrationSerializer,
+    CatalogPagination,
+    ContactFormSerializer,
+    PublicationAggregationSerializer,
+    PublicationListSerializer,
+    SuggestMergeSerializer,
+    UserProfileSerializer,
+)
+from citation.util import render_sanitized_markdown, send_markdown_email
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import REDIRECT_FIELD_NAME, login as auth_login
+from django.contrib.auth import REDIRECT_FIELD_NAME
+from django.contrib.auth import login as auth_login
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
 from django.db import models
-from django.db.models import Count, Q, F, Value as V
+from django.db.models import Count, F, Q
+from django.db.models import Value as V
 from django.db.models.functions import Concat
-from django.http import JsonResponse, HttpResponseRedirect, StreamingHttpResponse, QueryDict
-from django.shortcuts import resolve_url, render, redirect
+from django.http import HttpResponseRedirect, JsonResponse, QueryDict, StreamingHttpResponse
+from django.shortcuts import redirect, render, resolve_url
 from django.template.loader import get_template
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -28,43 +60,19 @@ from django.utils.translation import gettext_lazy as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.debug import sensitive_post_parameters
-from django.views.generic import TemplateView, FormView, DetailView
-from rest_framework import status, renderers, generics
+from django.views.generic import DetailView, FormView, TemplateView
+from rest_framework import generics, renderers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from citation.export_data import PublicationCSVExporter
-from citation.graphviz.data import (
-    generate_aggregated_code_archived_platform_data,
-    generate_aggregated_distribution_data,
-    generate_network_graph,
-    publication_ids_for_filters,
+from .forms import (
+    CatalogAuthenticationForm,
+    CatalogSearchForm,
+    ContactAuthorsForm,
+    PublicSearchForm,
+    SubmitterForm,
+    SuggestedPublicationForm,
 )
-from citation.graphviz.globals import RelationClassifier, CacheNames
-from citation.models import (
-    Publication,
-    Platform,
-    Sponsor,
-    ModelDocumentation,
-    Tag,
-    Container,
-    SuggestedMerge,
-    SUGGESTED_MERGE_MODEL_NAMES,
-    Submitter,
-    AuthorCorrespondenceLog,
-)
-from citation.serializers import (
-    CatalogPagination,
-    PublicationListSerializer,
-    ContactFormSerializer,
-    UserProfileSerializer,
-    PublicationAggregationSerializer,
-    AuthorAggregrationSerializer,
-    SuggestMergeSerializer,
-)
-from citation.util import render_sanitized_markdown, send_markdown_email
-from .forms import CatalogAuthenticationForm, CatalogSearchForm
-from .forms import PublicSearchForm, SuggestedPublicationForm, SubmitterForm, ContactAuthorsForm
 from .search_indexes import (
     CuratorPublicationDoc,
     PublicationDoc,
@@ -72,10 +80,10 @@ from .search_indexes import (
     autocomplete_documents,
     curator_status_facets,
     get_es_client,
-    normalize_search_querydict,
     get_search_index,
+    normalize_search_querydict,
 )
-from .visualization import plots, data_access
+from .visualization import data_access, plots
 from .visualization.data_access import visualization_cache
 
 logger = logging.getLogger(__name__)

@@ -1,10 +1,9 @@
 from pathlib import Path
 
+import citation.apps
 from django.apps import apps
 from django.core.management import get_commands
 from django.test import SimpleTestCase
-
-import citation.apps
 
 
 class CitationIntegrationTest(SimpleTestCase):

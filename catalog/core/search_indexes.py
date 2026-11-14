@@ -1,8 +1,20 @@
+import logging
 from collections import defaultdict
 from datetime import datetime, timezone
-import logging
 from urllib.parse import urlencode
 
+import elasticsearch_dsl as edsl
+from citation.models import (
+    AuditLog,
+    Author,
+    CodeArchiveUrl,
+    Container,
+    ModelDocumentation,
+    Platform,
+    Publication,
+    Sponsor,
+    Tag,
+)
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import BigIntegerField, Case, Count, F, Max, Q, When
@@ -12,19 +24,6 @@ from django.utils.translation import gettext_lazy as _
 from elasticsearch import NotFoundError
 from elasticsearch.helpers import BulkIndexError, bulk
 from elasticsearch_dsl import Document, InnerDoc, aggs, analyzer, connections, query, tokenizer
-import elasticsearch_dsl as edsl
-
-from citation.models import (
-    Author,
-    AuditLog,
-    CodeArchiveUrl,
-    Container,
-    ModelDocumentation,
-    Platform,
-    Publication,
-    Sponsor,
-    Tag,
-)
 
 ALL_DATA_FIELD = "all_data"
 INDEX_SETTINGS = {"number_of_shards": 1, "number_of_replicas": 0}

@@ -10,7 +10,7 @@ CATALOGCTL = PYTHONPATH=scripts python3 -m catalogctl
 
 .DEFAULT_GOAL := help
 
-.PHONY: help compose-dev config-generate config-validate bootstrap up down dev-logs dev-restore shell clean migrations-check test check test-all cite-config cite-build cite-up cite-clean cite-test cite-check cite-migrations-check cite-format cite-lock cite-publish ci-check ci-compose-check image-build image-check image-push image-publish release-version deploy-controller-test storage-prepare storage-preflight configure host-check prepare backup backup-status restore drain migrate rebuild activate validate candidate-retry rollback recover status release-report start stop logs search-rebuild search-validate
+.PHONY: help compose-dev config-generate config-validate bootstrap up down dev-logs dev-restore shell clean migrations-check test check test-all lint lint-fix format format-check lock cite-config cite-build cite-up cite-clean cite-test cite-check cite-migrations-check cite-format cite-lock cite-publish ci-check ci-compose-check image-build image-check image-push image-publish release-version deploy-controller-test storage-prepare storage-preflight configure host-check prepare backup backup-status restore drain migrate rebuild activate validate candidate-retry rollback recover status release-report start stop logs search-rebuild search-validate
 
 help:
 	@printf '%s\n' \
@@ -22,6 +22,10 @@ help:
 		'  check                  Run Django system checks' \
 		'  migrations-check       Verify committed Django migrations' \
 		'  test | test-all        Run Catalog or Catalog plus Citation tests' \
+		'  lint | format-check    Check Python lint and formatting with Ruff' \
+		'  lint-fix               Apply safe Ruff lint fixes' \
+		'  format                 Format Python with Ruff' \
+		'  lock                   Regenerate the Python dependency lockfile' \
 		'  config-generate        Create local credentials; FORCE=1 rotates them' \
 		'  cite-<target>          Delegate a target to citation/' \
 		'' \
@@ -86,6 +90,21 @@ check: compose-dev config-validate
 	$(CATALOG_COMPOSE) run --rm django python3 manage.py check
 
 test-all: test cite-config cite-test
+
+lint: compose-dev
+	$(CATALOG_COMPOSE) run --rm --no-deps django uv run --locked ruff check .
+
+lint-fix: compose-dev
+	$(CATALOG_COMPOSE) run --rm --no-deps django uv run --locked ruff check --fix .
+
+format: compose-dev
+	$(CATALOG_COMPOSE) run --rm --no-deps django uv run --locked ruff format .
+
+format-check: compose-dev
+	$(CATALOG_COMPOSE) run --rm --no-deps django uv run --locked ruff format --check .
+
+lock: compose-dev
+	$(CATALOG_COMPOSE) run --rm --no-deps django uv lock
 
 cite-config:
 	bash scripts/citation-config.sh

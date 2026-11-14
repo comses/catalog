@@ -1,10 +1,11 @@
 import logging
 
 import pandas as pd
+from query import Query
 
 from catalog.core.search_indexes import PublicationDocSearch
-from ..data_access import data_cache, IncludedStatistics
-from query import Query
+
+from ..data_access import IncludedStatistics, data_cache
 
 logger = logging.getLogger(__name__)
 

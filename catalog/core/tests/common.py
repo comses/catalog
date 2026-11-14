@@ -1,11 +1,10 @@
-from django.contrib.auth.models import User
-from django.urls import reverse
-from django.test import TestCase
-from django.utils.http import urlencode
-
 import logging
 
-from citation.models import Publication, Container
+from citation.models import Container, Publication
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+from django.utils.http import urlencode
 
 logger = logging.getLogger(__name__)
 

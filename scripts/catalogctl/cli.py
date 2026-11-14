@@ -8,9 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .controller import Controller
 from .common import CatalogError
 from .constants import HOST_IDS
+from .controller import Controller
 from .layout import Layout
 
 
