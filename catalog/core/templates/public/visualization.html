@@ -1,8 +1,10 @@
 {% extends 'public/base.html' %}
 
+{% load plotly_js_url from tags %}
+
 {% block head %}
     {% if plots %}
-        <script src="https://cdn.plot.ly/plotly-2.4.2.min.js"></script>
+        <script src="{% plotly_js_url %}"></script>
     {% endif %}
 {% endblock %}
 

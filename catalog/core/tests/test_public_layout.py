@@ -21,3 +21,9 @@ class PublicLayoutTest(BaseTest):
         response = self.get("core:public-home")
 
         self.assertContains(response, '<footer class="footer', count=1)
+
+    @mock.patch("catalog.core.templatetags.tags.get_plotlyjs_version", return_value="9.8.7")
+    def test_public_home_loads_plotly_matching_the_python_package(self, _version):
+        response = self.get("core:public-home")
+
+        self.assertContains(response, '<script src="https://cdn.plot.ly/plotly-9.8.7.min.js"></script>', count=1)

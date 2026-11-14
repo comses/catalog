@@ -1,9 +1,9 @@
 {% extends 'public/base.html' %}
 
-{% load explanation_tile release_version from tags %}
+{% load explanation_tile release_version plotly_js_url from tags %}
 
 {% block head %}
-    <script src="https://cdn.plot.ly/plotly-2.4.2.min.js"></script>
+    <script src="{% plotly_js_url %}"></script>
 {% endblock %}
 
 {% block breadcrumb %}

@@ -8,6 +8,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.forms import CheckboxInput
 from django.template.loader import get_template
+from plotly.offline import get_plotlyjs_version
 
 register = template.Library()
 
@@ -99,3 +100,9 @@ def top_categories_by_content_type(content_type, matches):
 @register.simple_tag()
 def release_version():
     return settings.RELEASE_VERSION
+
+
+@register.simple_tag()
+def plotly_js_url():
+    """Return the CDN URL for the installed package's Plotly.js version."""
+    return f"https://cdn.plot.ly/plotly-{get_plotlyjs_version()}.min.js"
