@@ -43,9 +43,7 @@ class ReportingOperations(ActivationOperations):
             for service in REQUIRED_SERVICES:
                 container = containers.get(service)
                 healthy = bool(
-                    container
-                    and container["state"] == "running"
-                    and container["health"] in (None, "healthy")
+                    container and container["state"] == "running" and container["health"] in (None, "healthy")
                 )
                 checks[f"service:{service}"] = {"ok": healthy, "detail": container}
             for service in APPLICATION_SERVICES:
@@ -102,7 +100,10 @@ class ReportingOperations(ActivationOperations):
             "domain": host.domain,
             "project": host.project_name,
             "http_bind": host.http_bind,
-            "active": {key: active.get(key) for key in ("release_id", "image", "bundle_revision", "manifest_sha256", "deployed_at")}
+            "active": {
+                key: active.get(key)
+                for key in ("release_id", "image", "bundle_revision", "manifest_sha256", "deployed_at")
+            }
             if active
             else None,
             "rollback": {key: rollback.get(key) for key in ("release_id", "image")} if rollback else None,
@@ -166,7 +167,9 @@ class ReportingOperations(ActivationOperations):
                 "latest_backup": self.backup_status(),
                 "warnings": ["Backups are on-host only; host or attached-volume loss is unrecoverable."],
             }
-            path = self.layout.reports / f"release-{active['release_id']}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
+            path = (
+                self.layout.reports / f"release-{active['release_id']}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
+            )
             atomic_json(path, report)
             report["path"] = str(path)
             log(f"Release report written: {path}")

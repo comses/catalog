@@ -39,17 +39,20 @@ class ControllerBase:
             return
         if not path.parent.is_dir():
             raise CatalogError(f"backups root {path.parent} is missing; run make storage-preflight")
-        inherited = os.environ.get('CATALOG_LOCK_FD')
+        inherited = os.environ.get("CATALOG_LOCK_FD")
         if inherited is not None:
             try:
                 descriptor = int(inherited)
                 actual = os.fstat(descriptor)
                 expected = path.stat()
-                if not stat.S_ISREG(actual.st_mode) or (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
-                    raise ValueError('descriptor does not name the backup lock')
+                if not stat.S_ISREG(actual.st_mode) or (actual.st_dev, actual.st_ino) != (
+                    expected.st_dev,
+                    expected.st_ino,
+                ):
+                    raise ValueError("descriptor does not name the backup lock")
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except (OSError, ValueError) as error:
-                raise CatalogError(f'invalid inherited lock: {error}') from error
+                raise CatalogError(f"invalid inherited lock: {error}") from error
             _LOCK_DEPTH[path] = 1
             try:
                 yield
@@ -129,7 +132,9 @@ class ControllerBase:
             )
         except subprocess.CalledProcessError as error:
             stderr = (error.stderr or "").strip() if isinstance(error.stderr, str) else ""
-            raise CatalogError(f"Compose command failed: {' '.join(arguments)}{': ' + stderr if stderr else ''}") from error
+            raise CatalogError(
+                f"Compose command failed: {' '.join(arguments)}{': ' + stderr if stderr else ''}"
+            ) from error
 
     def manage(self, compose_file: Path, *arguments: str, capture: bool = False) -> subprocess.CompletedProcess:
         return self.compose(

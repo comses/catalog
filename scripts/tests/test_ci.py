@@ -9,11 +9,11 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'ci.sh'
-REVISION = 'b' * 40
-DIGEST = 'sha256:' + 'a' * 64
-IMAGE = 'ghcr.io/comses/catalog'
-FAKE_TOOL = r'''
+SCRIPT = Path(__file__).resolve().parents[1] / "ci.sh"
+REVISION = "b" * 40
+DIGEST = "sha256:" + "a" * 64
+IMAGE = "ghcr.io/comses/catalog"
+FAKE_TOOL = r"""
 import json
 import os
 import sys
@@ -48,48 +48,65 @@ elif name == 'docker' and args[:2] == ['image', 'inspect']:
         print('c' * 40)
     else:
         print('wrong' if scenario == 'wrong-revision' else revision)
-'''
+"""
 
 
 class PublishTest(unittest.TestCase):
-    def publish(self, scenario, owner_type='Organization'):
+    def publish(self, scenario, owner_type="Organization"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ('git', 'gh', 'docker', 'make', 'python3'):
+            for name in ("git", "gh", "docker", "make", "python3"):
                 tool = root / name
-                tool.write_text(f'#!{sys.executable}\n' + FAKE_TOOL)
+                tool.write_text(f"#!{sys.executable}\n" + FAKE_TOOL)
                 tool.chmod(0o755)
-            trace = root / 'trace'
+            trace = root / "trace"
             result = subprocess.run(
-                ['bash', str(SCRIPT), 'publish'], cwd=root, capture_output=True, text=True,
-                env={**os.environ, 'PATH': f'{root}:{os.environ["PATH"]}',
-                     'CATALOG_IMAGE': f'{IMAGE}:sha-{REVISION}', 'TRACE': str(trace),
-                     'SCENARIO': scenario, 'OWNER_TYPE': owner_type},
+                ["bash", str(SCRIPT), "publish"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                env={
+                    **os.environ,
+                    "PATH": f"{root}:{os.environ['PATH']}",
+                    "CATALOG_IMAGE": f"{IMAGE}:sha-{REVISION}",
+                    "TRACE": str(trace),
+                    "SCENARIO": scenario,
+                    "OWNER_TYPE": owner_type,
+                },
             )
             commands = [json.loads(line) for line in trace.read_text().splitlines()]
             return result, commands
 
     def test_missing_package_publishes_and_manifests_the_digest(self):
-        result, commands = self.publish('missing')
+        result, commands = self.publish("missing")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(['make', 'image-push'], commands)
-        self.assertIn(['docker', 'pull', f'{IMAGE}@{DIGEST}'], commands)
-        self.assertIn(['python3', 'scripts/release_manifest.py', 'write', '--image',
-                       f'{IMAGE}@{DIGEST}', '--output', 'release-manifest.json'], commands)
+        self.assertIn(["make", "image-push"], commands)
+        self.assertIn(["docker", "pull", f"{IMAGE}@{DIGEST}"], commands)
+        self.assertIn(
+            [
+                "python3",
+                "scripts/release_manifest.py",
+                "write",
+                "--image",
+                f"{IMAGE}@{DIGEST}",
+                "--output",
+                "release-manifest.json",
+            ],
+            commands,
+        )
 
     def test_existing_image_is_reused_for_organizations_and_users(self):
-        for owner_type, scope in [('Organization', 'orgs'), ('User', 'users')]:
+        for owner_type, scope in [("Organization", "orgs"), ("User", "users")]:
             with self.subTest(owner_type=owner_type):
-                result, commands = self.publish('existing', owner_type)
+                result, commands = self.publish("existing", owner_type)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(any(f'{scope}/comses/packages/container/catalog/versions' in c
-                                    for c in commands))
-                self.assertNotIn(['make', 'image-push'], commands)
-                self.assertIn(['docker', 'pull', f'{IMAGE}@{DIGEST}'], commands)
+                self.assertTrue(any(f"{scope}/comses/packages/container/catalog/versions" in c for c in commands))
+                self.assertNotIn(["make", "image-push"], commands)
+                self.assertIn(["docker", "pull", f"{IMAGE}@{DIGEST}"], commands)
 
     def test_registry_errors_and_invalid_images_never_write_a_manifest(self):
-        for scenario in ('denied', 'no-digest', 'wrong-revision'):
+        for scenario in ("denied", "no-digest", "wrong-revision"):
             with self.subTest(scenario=scenario):
                 result, commands = self.publish(scenario)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(any(c[0] in ('make', 'python3') for c in commands))
+                self.assertFalse(any(c[0] in ("make", "python3") for c in commands))

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DIGEST = "sha256:" + "a" * 64
 MANIFEST = json.dumps({"image": f"ghcr.io/comses/catalog@{DIGEST}"})
-TOOL = '''#!/usr/bin/env python3
+TOOL = """#!/usr/bin/env python3
 import json
 import os
 import sys
@@ -49,7 +49,7 @@ elif tool == "gh" and args[:2] in (["release", "create"], ["release", "upload"],
     pass
 else:
     raise RuntimeError("unexpected call: " + repr([tool, *args]))
-'''
+"""
 
 
 class PublishReleaseTestCase(unittest.TestCase):

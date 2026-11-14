@@ -38,10 +38,7 @@ class ActivationOperations(CandidateOperations):
                 with self.layout.history.open(encoding="utf-8") as source:
                     for line in source:
                         existing = json.loads(line)
-                        if (
-                            existing.get("operation_id") == operation_id
-                            and existing.get("result") == result
-                        ):
+                        if existing.get("operation_id") == operation_id and existing.get("result") == result:
                             return
             except (OSError, json.JSONDecodeError) as error:
                 raise CatalogError(f"invalid release history {self.layout.history}: {error}") from error

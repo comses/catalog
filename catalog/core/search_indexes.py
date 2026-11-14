@@ -26,8 +26,8 @@ from citation.models import (
     Tag,
 )
 
-ALL_DATA_FIELD = 'all_data'
-INDEX_SETTINGS = {'number_of_shards': 1, 'number_of_replicas': 0}
+ALL_DATA_FIELD = "all_data"
+INDEX_SETTINGS = {"number_of_shards": 1, "number_of_replicas": 0}
 # Index creation stalled past the client's 10 s default while the hosts' volume was busy.
 REBUILD_REQUEST_TIMEOUT = 300
 
@@ -60,8 +60,7 @@ def rebuild_client():
     retries, so a slow node does not abort an index build. Web requests
     keep the default client and its short timeout.
     """
-    return get_es_client().options(
-        request_timeout=REBUILD_REQUEST_TIMEOUT, max_retries=3, retry_on_timeout=True)
+    return get_es_client().options(request_timeout=REBUILD_REQUEST_TIMEOUT, max_retries=3, retry_on_timeout=True)
 
 
 ##########################################
@@ -77,16 +76,17 @@ def rebuild_client():
 # previous generation of each alias is retained for rollback; anything
 # older is pruned.
 
+
 class SearchRebuildError(Exception):
     """Raised when a generation index cannot be built or validated."""
 
 
 def _utc_generation_timestamp():
-    return datetime.now(timezone.utc).strftime('%Y%m%dt%H%M%S%fz')
+    return datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S%fz")
 
 
 def generation_index_name(alias):
-    return '{0}-{1}'.format(alias, _utc_generation_timestamp())
+    return "{0}-{1}".format(alias, _utc_generation_timestamp())
 
 
 def _alias_target(client, alias):
@@ -104,19 +104,21 @@ def _index_doc_count(client, index_name):
     # access on that object falls through to the raw body dict and
     # raises ``AttributeError`` for a ``count`` key.
     response = client.count(index=index_name)
-    return response.get('count')
+    return response.get("count")
 
 
 def query_text_parses(text, index):
     """Whether Elasticsearch accepts ``text`` as query_string syntax, checked without running the search."""
     client = get_es_client()
     try:
-        return bool(client.indices.validate_query(
-            index=index,
-            query={'query_string': {'query': text, 'default_field': ALL_DATA_FIELD}},
-        )['valid'])
+        return bool(
+            client.indices.validate_query(
+                index=index,
+                query={"query_string": {"query": text, "default_field": ALL_DATA_FIELD}},
+            )["valid"]
+        )
     except Exception:
-        logger.warning('could not validate the query syntax; searching it as plain terms', exc_info=True)
+        logger.warning("could not validate the query syntax; searching it as plain terms", exc_info=True)
         return False
 
 
@@ -144,7 +146,7 @@ def _prune_old_generations(client, alias, keep):
     """Delete generation indices of ``alias`` that are not in ``keep``."""
     keep = {name for name in keep if name}
     try:
-        existing = client.indices.get(index='{0}-*'.format(alias))
+        existing = client.indices.get(index="{0}-*".format(alias))
     except NotFoundError:
         return
     for name in existing:
@@ -166,7 +168,7 @@ def _force_actions_to_generation_index(documents):
     """
     for action in documents:
         action = dict(action)
-        action.pop('_index', None)
+        action.pop("_index", None)
         yield action
 
 
@@ -195,15 +197,15 @@ def build_document_generation(client, doc_class, documents, expected_count):
     try:
         _create_generation_index(client, doc_class, index_name)
         created = True
-        bulk(client=client,
-             actions=_force_actions_to_generation_index(documents),
-             index=index_name)
+        bulk(client=client, actions=_force_actions_to_generation_index(documents), index=index_name)
         client.indices.refresh(index=index_name)
         actual_count = _index_doc_count(client, index_name)
         if actual_count != expected_count:
             raise SearchRebuildError(
-                'index {0} validation failed: expected {1} documents, found {2}'.format(
-                    index_name, expected_count, actual_count))
+                "index {0} validation failed: expected {1} documents, found {2}".format(
+                    index_name, expected_count, actual_count
+                )
+            )
     except BaseException:
         if created:
             _delete_index_quietly(client, index_name)
@@ -228,15 +230,14 @@ def swap_generation_aliases(client, alias_to_index):
         current = _alias_target(client, alias)
         if current is not None:
             previous[alias] = current
-            actions.append({'remove': {'index': current, 'alias': alias}})
-        actions.append({'add': {'index': index_name, 'alias': alias}})
+            actions.append({"remove": {"index": current, "alias": alias}})
+        actions.append({"add": {"index": index_name, "alias": alias}})
     client.indices.update_aliases(actions=actions)
     for alias in alias_to_index:
         try:
-            _prune_old_generations(client, alias,
-                                   keep=(alias_to_index[alias], previous.get(alias)))
+            _prune_old_generations(client, alias, keep=(alias_to_index[alias], previous.get(alias)))
         except Exception:
-            logger.exception('failed to prune old generations for alias %s', alias)
+            logger.exception("failed to prune old generations for alias %s", alias)
     return alias_to_index
 
 
@@ -259,8 +260,7 @@ def rebuild_document_indices(client, builds):
     swapped = False
     try:
         for doc_class, documents, expected_count in builds:
-            built[doc_class._index._name] = build_document_generation(
-                client, doc_class, documents, expected_count)
+            built[doc_class._index._name] = build_document_generation(client, doc_class, documents, expected_count)
         swap_generation_aliases(client, built)
         swapped = True
     except BaseException:
@@ -296,14 +296,16 @@ class RelatedInnerDoc(InnerDoc):
 
 
 def normalize_search_querydict(qd: QueryDict):
-    search = qd.get('search', '')
+    search = qd.get("search", "")
     field_names_lookup = PublicationDocSearch.get_filter_field_names()
     filters = {}
     for field_name in field_names_lookup:
         # a facet id that is not a plain integer within the mapping's range is ignored rather than erroring the page
-        filters[field_name] = {int(ident) for ident in qd.getlist(field_name)
-                               if ident.isascii() and ident.isdigit() and len(ident) <= 10
-                               and int(ident) <= 2147483647}
+        filters[field_name] = {
+            int(ident)
+            for ident in qd.getlist(field_name)
+            if ident.isascii() and ident.isdigit() and len(ident) <= 10 and int(ident) <= 2147483647
+        }
     return search, filters
 
 
@@ -322,30 +324,29 @@ class AbstractAgg:
 
     def extract(self, response, ids):
         data = self.extract_count(response, ids)
-        return {self.name: {'count': data}}
+        return {self.name: {"count": data}}
 
 
 # Use top hits elasticsearch aggregator to avoid hitting DB
 class UnnestedAgg(AbstractAgg):
     @property
     def _terms_bucket_name(self):
-        return 'top_{}_count'.format(self.name)
+        return "top_{}_count".format(self.name)
 
-    _top_hit_bucket_name = 'top_hit'
+    _top_hit_bucket_name = "top_hit"
 
     def count(self, search):
-        search.aggs.bucket(self._terms_bucket_name,
-                           aggs.Terms(field='{}.id'.format(self.name))) \
-            .bucket(self._top_hit_bucket_name,
-                    aggs.TopHits(size=1, _source={'includes': [self.name]}))
+        search.aggs.bucket(self._terms_bucket_name, aggs.Terms(field="{}.id".format(self.name))).bucket(
+            self._top_hit_bucket_name, aggs.TopHits(size=1, _source={"includes": [self.name]})
+        )
 
     def extract_count(self, response, ids):
         term_buckets = response.aggs[self._terms_bucket_name].buckets
         results = []
         for bucket in term_buckets:
-            result = {'publication_count': bucket.doc_count}
-            result.update(bucket[self._top_hit_bucket_name].hits.hits[0]['_source'][self.name])
-            result['checked'] = result['id'] in ids
+            result = {"publication_count": bucket.doc_count}
+            result.update(bucket[self._top_hit_bucket_name].hits.hits[0]["_source"][self.name])
+            result["checked"] = result["id"] in ids
             results.append(result)
         return results
 
@@ -353,58 +354,57 @@ class UnnestedAgg(AbstractAgg):
 class NestedAgg(AbstractAgg):
     @property
     def _top_bucket_name(self):
-        return '{}'.format(self.name)
+        return "{}".format(self.name)
 
-    _terms_bucket_name = 'top_count'
-    _top_hit_bucket_name = 'top_hit'
+    _terms_bucket_name = "top_count"
+    _top_hit_bucket_name = "top_hit"
 
     def count(self, search):
-        search.aggs.bucket(self._top_bucket_name, aggs.Nested(path=self.name)) \
-            .bucket(self._terms_bucket_name,
-                    aggs.Terms(field='{}.id'.format(self.name))) \
-            .bucket(self._top_hit_bucket_name, aggs.TopHits(size=1, _source={'includes': [self.name]}))
+        search.aggs.bucket(self._top_bucket_name, aggs.Nested(path=self.name)).bucket(
+            self._terms_bucket_name, aggs.Terms(field="{}.id".format(self.name))
+        ).bucket(self._top_hit_bucket_name, aggs.TopHits(size=1, _source={"includes": [self.name]}))
 
     def extract_count(self, response, ids):
         term_buckets = response.aggs[self._top_bucket_name][self._terms_bucket_name].buckets
         results = []
         for bucket in term_buckets:
-            result = {'publication_count': bucket.doc_count}
-            result.update(bucket[self._top_hit_bucket_name].hits.hits[0]['_source'])
-            result['checked'] = result['id'] in ids
+            result = {"publication_count": bucket.doc_count}
+            result.update(bucket[self._top_hit_bucket_name].hits.hits[0]["_source"])
+            result["checked"] = result["id"] in ids
             results.append(result)
         return results
 
 
 class FilterQuery:
     def __init__(self, name):
-        self.field = '{}.id'.format(name)
+        self.field = "{}.id".format(name)
 
     def by_ids(self, ids):
-        return query.Q('terms', **{self.field: list(ids)})
+        return query.Q("terms", **{self.field: list(ids)})
 
 
 class NestedFilterQuery:
     def __init__(self, name):
         self.path = name
-        self.field = '{}.id'.format(name)
+        self.field = "{}.id".format(name)
 
     def by_ids(self, ids):
-        return query.Nested(path=self.path, query=query.Q('terms', **{self.field: list(ids)}))
+        return query.Nested(path=self.path, query=query.Q("terms", **{self.field: list(ids)}))
 
 
 class PublicationDocSearch:
-    AUTHOR_FIELD_NAME = 'authors'
-    CONTAINER_FIELD_NAME = 'container'
-    PLATFORM_FIELD_NAME = 'platforms'
-    SPONSOR_FIELD_NAME = 'sponsors'
-    TAG_FIELD_NAME = 'tags'
+    AUTHOR_FIELD_NAME = "authors"
+    CONTAINER_FIELD_NAME = "container"
+    PLATFORM_FIELD_NAME = "platforms"
+    SPONSOR_FIELD_NAME = "sponsors"
+    TAG_FIELD_NAME = "tags"
 
     aggs = {
         AUTHOR_FIELD_NAME: NestedAgg(AUTHOR_FIELD_NAME),
         CONTAINER_FIELD_NAME: UnnestedAgg(CONTAINER_FIELD_NAME),
         PLATFORM_FIELD_NAME: NestedAgg(PLATFORM_FIELD_NAME),
         SPONSOR_FIELD_NAME: NestedAgg(SPONSOR_FIELD_NAME),
-        TAG_FIELD_NAME: NestedAgg(TAG_FIELD_NAME)
+        TAG_FIELD_NAME: NestedAgg(TAG_FIELD_NAME),
     }
 
     filters = {
@@ -412,7 +412,7 @@ class PublicationDocSearch:
         CONTAINER_FIELD_NAME: FilterQuery(CONTAINER_FIELD_NAME),
         PLATFORM_FIELD_NAME: NestedFilterQuery(PLATFORM_FIELD_NAME),
         SPONSOR_FIELD_NAME: NestedFilterQuery(SPONSOR_FIELD_NAME),
-        TAG_FIELD_NAME: NestedFilterQuery(TAG_FIELD_NAME)
+        TAG_FIELD_NAME: NestedFilterQuery(TAG_FIELD_NAME),
     }
 
     def __init__(self, search=None, cache=None):
@@ -434,16 +434,17 @@ class PublicationDocSearch:
         return queries
 
     def find(self, q, facet_filters):
-        logger.info('filters: %s', facet_filters)
+        logger.info("filters: %s", facet_filters)
         queries = self._filter(facet_filters)
         full_text = self._full_text(q) if q else query.MatchAll()
         if queries:
-            return PublicationDocSearch(self.search.query(
-                query.Bool(should=queries, must=[full_text], minimum_should_match=1)))
+            return PublicationDocSearch(
+                self.search.query(query.Bool(should=queries, must=[full_text], minimum_should_match=1))
+            )
         elif q:
             return PublicationDocSearch(self.search.query(full_text))
         else:
-            return PublicationDocSearch(self.search.sort('-incomplete_date_published'))
+            return PublicationDocSearch(self.search.sort("-incomplete_date_published"))
 
     def source(self, fields=None, **kwargs):
         return PublicationDocSearch(self.search.source(fields=fields, **kwargs))
@@ -461,8 +462,13 @@ class PublicationDocSearch:
 
     @classmethod
     def get_filter_field_names(cls):
-        return [cls.AUTHOR_FIELD_NAME, cls.CONTAINER_FIELD_NAME,
-                cls.PLATFORM_FIELD_NAME, cls.SPONSOR_FIELD_NAME, cls.TAG_FIELD_NAME]
+        return [
+            cls.AUTHOR_FIELD_NAME,
+            cls.CONTAINER_FIELD_NAME,
+            cls.PLATFORM_FIELD_NAME,
+            cls.SPONSOR_FIELD_NAME,
+            cls.TAG_FIELD_NAME,
+        ]
 
     def execute(self, facet_filters):
         # ensure the dsl default connection is configured (no network I/O)
@@ -479,36 +485,28 @@ def _publication_document_data(publication):
     container = publication.container
     code_archive_urls = list(publication.code_archive_urls.all())
     return {
-        'id': publication.id,
-        'title': publication.title,
-        'abstract': publication.abstract,
-        'date_published': publication.date_published,
-        'incomplete_date_published': publication.incomplete_date_published,
-        'last_modified': publication.date_modified,
-        'code_archive_urls': [
-            CodeArchiveUrlInnerDoc(id=item.id, url=item.url, status=item.status)
-            for item in code_archive_urls
+        "id": publication.id,
+        "title": publication.title,
+        "abstract": publication.abstract,
+        "date_published": publication.date_published,
+        "incomplete_date_published": publication.incomplete_date_published,
+        "last_modified": publication.date_modified,
+        "code_archive_urls": [
+            CodeArchiveUrlInnerDoc(id=item.id, url=item.url, status=item.status) for item in code_archive_urls
         ],
-        'doi': publication.doi,
-        'container': ContainerInnerDoc(
+        "doi": publication.doi,
+        "container": ContainerInnerDoc(
             id=container.id,
             name=container.name,
             issn=container.issn,
         ),
-        'tags': [RelatedInnerDoc(id=item.id, name=item.name) for item in publication.tags.all()],
-        'sponsors': [
-            RelatedInnerDoc(id=item.id, name=item.name)
-            for item in publication.sponsors.all()
+        "tags": [RelatedInnerDoc(id=item.id, name=item.name) for item in publication.tags.all()],
+        "sponsors": [RelatedInnerDoc(id=item.id, name=item.name) for item in publication.sponsors.all()],
+        "platforms": [RelatedInnerDoc(id=item.id, name=item.name) for item in publication.platforms.all()],
+        "model_documentation": [
+            RelatedInnerDoc(id=item.id, name=item.name) for item in publication.model_documentation.all()
         ],
-        'platforms': [
-            RelatedInnerDoc(id=item.id, name=item.name)
-            for item in publication.platforms.all()
-        ],
-        'model_documentation': [
-            RelatedInnerDoc(id=item.id, name=item.name)
-            for item in publication.model_documentation.all()
-        ],
-        'authors': [
+        "authors": [
             AuthorInnerDoc(
                 id=item.id,
                 name=item.name,
@@ -517,10 +515,7 @@ def _publication_document_data(publication):
             )
             for item in publication.creators.all()
         ],
-        'is_archived': any(
-            item.status != CodeArchiveUrl.STATUS.unavailable
-            for item in code_archive_urls
-        ),
+        "is_archived": any(item.status != CodeArchiveUrl.STATUS.unavailable for item in code_archive_urls),
     }
 
 
@@ -548,41 +543,37 @@ class PublicationDocument(Document):
 
     @classmethod
     def _matches(cls, hit):
-        index_name = hit.get('_index', '')
+        index_name = hit.get("_index", "")
         alias = cls._index._name
-        return index_name == alias or index_name.startswith('{0}-'.format(alias))
+        return index_name == alias or index_name.startswith("{0}-".format(alias))
 
     class Meta:
         abstract = True
 
 
 class PublicationDoc(PublicationDocument):
-
     @classmethod
     def from_instance(cls, publication):
-        doc = cls(meta={'id': publication.id}, **_publication_document_data(publication))
+        doc = cls(meta={"id": publication.id}, **_publication_document_data(publication))
         return doc.to_dict(include_meta=True)
 
     def get_public_detail_url(self):
-        return reverse('core:public-publication-detail', kwargs={'pk': self.meta.id})
+        return reverse("core:public-publication-detail", kwargs={"pk": self.meta.id})
 
     @classmethod
     def get_breadcrumb_data(cls):
-        return {'breadcrumb_trail': [
-            {'link': reverse('core:public-home'), 'text': 'Home'},
-            {'text': 'Publications'}
-        ]}
+        return {"breadcrumb_trail": [{"link": reverse("core:public-home"), "text": "Home"}, {"text": "Publications"}]}
 
     @classmethod
     def get_public_list_url(cls, search=None):
-        location = reverse('core:public-search')
+        location = reverse("core:public-search")
         if search:
-            query_string = urlencode({'search': search})
-            location += '?{}'.format(query_string)
+            query_string = urlencode({"search": search})
+            location += "?{}".format(query_string)
         return location
 
     class Index:
-        name = 'publication'
+        name = "publication"
         settings = INDEX_SETTINGS
 
 
@@ -599,14 +590,13 @@ class CuratorPublicationDoc(PublicationDocument):
         assigned_curator = publication.assigned_curator
         if contributor_data is None:
             contributor_data = [
-                _contribution_label(item['creator'], item['contribution'])
-                for item in publication.contributor_data()
+                _contribution_label(item["creator"], item["contribution"]) for item in publication.contributor_data()
             ]
         doc = cls(
-            meta={'id': publication.id},
+            meta={"id": publication.id},
             status=publication.status,
             has_contact_email=bool(publication.contact_email),
-            assigned_curator=assigned_curator.username if assigned_curator else '',
+            assigned_curator=assigned_curator.username if assigned_curator else "",
             assigned_curator_id=assigned_curator.id if assigned_curator else None,
             flagged=publication.flagged,
             contributor_data=contributor_data,
@@ -615,7 +605,7 @@ class CuratorPublicationDoc(PublicationDocument):
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'publication_curator'
+        name = "publication_curator"
         settings = INDEX_SETTINGS
 
 
@@ -624,57 +614,58 @@ def build_curator_publication_search(cleaned_data, search=None):
     must = []
     filters = []
 
-    text = cleaned_data.get('q') or ''
+    text = cleaned_data.get("q") or ""
     if text:
         must.append(full_text_query(text, CuratorPublicationDoc._index._name))
-    if cleaned_data.get('publication_start_date'):
-        filters.append(query.Range(
-            date_published={'gte': cleaned_data['publication_start_date']}))
-    if cleaned_data.get('publication_end_date'):
-        filters.append(query.Range(
-            date_published={'lte': cleaned_data['publication_end_date']}))
-    if cleaned_data.get('status'):
-        filters.append(query.Term(status=cleaned_data['status']))
-    if cleaned_data.get('journal'):
-        filters.append(query.MatchPhrase(**{
-            'container.name': cleaned_data['journal'],
-        }))
+    if cleaned_data.get("publication_start_date"):
+        filters.append(query.Range(date_published={"gte": cleaned_data["publication_start_date"]}))
+    if cleaned_data.get("publication_end_date"):
+        filters.append(query.Range(date_published={"lte": cleaned_data["publication_end_date"]}))
+    if cleaned_data.get("status"):
+        filters.append(query.Term(status=cleaned_data["status"]))
+    if cleaned_data.get("journal"):
+        filters.append(
+            query.MatchPhrase(
+                **{
+                    "container.name": cleaned_data["journal"],
+                }
+            )
+        )
 
     # Any selected tag and any author name token matches, as the Haystack form's __in filters did.
     tag_filters = [
-        query.Nested(path='tags', query=query.MatchPhrase(**{'tags.name': tag_name}))
-        for tag_name in cleaned_data.get('tags') or []
+        query.Nested(path="tags", query=query.MatchPhrase(**{"tags.name": tag_name}))
+        for tag_name in cleaned_data.get("tags") or []
     ]
     if tag_filters:
         filters.append(query.Bool(should=tag_filters, minimum_should_match=1))
-    if cleaned_data.get('authors'):
-        filters.append(query.Nested(
-            path='authors',
-            query=query.Match(**{'authors.name': {'query': cleaned_data['authors'], 'operator': 'or'}}),
-        ))
-    if cleaned_data.get('assigned_curator'):
-        filters.append(query.Term(
-            assigned_curator=cleaned_data['assigned_curator']))
-    if cleaned_data.get('flagged'):
-        filters.append(query.Term(
-            flagged=cleaned_data['flagged'] == 'True'))
-    if cleaned_data.get('is_archived'):
-        filters.append(query.Term(
-            is_archived=cleaned_data['is_archived'] == 'True'))
-    if cleaned_data.get('contact_email'):
+    if cleaned_data.get("authors"):
+        filters.append(
+            query.Nested(
+                path="authors",
+                query=query.Match(**{"authors.name": {"query": cleaned_data["authors"], "operator": "or"}}),
+            )
+        )
+    if cleaned_data.get("assigned_curator"):
+        filters.append(query.Term(assigned_curator=cleaned_data["assigned_curator"]))
+    if cleaned_data.get("flagged"):
+        filters.append(query.Term(flagged=cleaned_data["flagged"] == "True"))
+    if cleaned_data.get("is_archived"):
+        filters.append(query.Term(is_archived=cleaned_data["is_archived"] == "True"))
+    if cleaned_data.get("contact_email"):
         filters.append(query.Term(has_contact_email=True))
 
     if must or filters:
         search = search.query(query.Bool(must=must, filter=filters))
     if not text:
-        search = search.sort('-date_published', '-last_modified')
+        search = search.sort("-date_published", "-last_modified")
     return search
 
 
 def curator_status_facets(search):
     get_es_client()
     facet_search = search[:0]
-    facet_search.aggs.bucket('status', aggs.Terms(field='status', size=20))
+    facet_search.aggs.bucket("status", aggs.Terms(field="status", size=20))
     response = facet_search.execute()
     return [(bucket.key, bucket.doc_count) for bucket in response.aggs.status.buckets]
 
@@ -684,7 +675,7 @@ def autocomplete_search(model, text, size=25):
     search = doc_class.search()
     if text:
         # the last token matches as a prefix, so a partly typed name finds the complete one
-        search = search.query('match_bool_prefix', name={'query': text, 'operator': 'and'})
+        search = search.query("match_bool_prefix", name={"query": text, "operator": "and"})
     return search[:size]
 
 
@@ -692,17 +683,13 @@ def autocomplete_documents(model, text, size=25):
     return autocomplete_search(model, text, size).execute()
 
 
-autocomplete_analyzer = analyzer('autocomplete_analyzer',
-                                 tokenizer=tokenizer(
-                                    'edge_ngram_tokenizer',
-                                    type='edge_ngram',
-                                    min_gram=3,
-                                    max_gram=10,
-                                    token_chars=[
-                                        "letter",
-                                        "digit"
-                                    ]),
-                                 filter=['lowercase', 'asciifolding', 'trim'])
+autocomplete_analyzer = analyzer(
+    "autocomplete_analyzer",
+    tokenizer=tokenizer(
+        "edge_ngram_tokenizer", type="edge_ngram", min_gram=3, max_gram=10, token_chars=["letter", "digit"]
+    ),
+    filter=["lowercase", "asciifolding", "trim"],
+)
 
 
 def get_search_index(model):
@@ -720,100 +707,83 @@ def get_search_index(model):
     try:
         return lookup[model]
     except KeyError:
-        raise ValidationError(_('Invalid model_name'), code='invalid')
+        raise ValidationError(_("Invalid model_name"), code="invalid")
 
 
 class AuthorDoc(Document):
     id = edsl.Integer(required=True)
     orcid = edsl.Keyword()
     researcherid = edsl.Keyword()
-    name = edsl.Text(copy_to=ALL_DATA_FIELD,
-                     analyzer=autocomplete_analyzer,
-                     search_analyzer='standard')
+    name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
 
     @classmethod
     def from_instance(cls, author):
-        doc = cls(meta = {'id': author.id},
-                  id = author.id,
-                  orcid = author.orcid,
-                  researcherid = author.researcherid,
-                  name = author.name)
+        doc = cls(
+            meta={"id": author.id}, id=author.id, orcid=author.orcid, researcherid=author.researcherid, name=author.name
+        )
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'author'
+        name = "author"
         settings = {
-            'number_of_shards': 1,
+            "number_of_shards": 1,
             # single-node cluster: replicas only add write overhead
-            'number_of_replicas': 0
+            "number_of_replicas": 0,
         }
 
 
 class ContainerDoc(Document):
     id = edsl.Integer(required=True)
-    name = edsl.Text(copy_to=ALL_DATA_FIELD,
-                     analyzer=autocomplete_analyzer,
-                     search_analyzer='standard')
+    name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
     issn = edsl.Keyword()
 
     @classmethod
     def from_instance(cls, container):
-        doc = cls(meta = {'id': container.id},
-                  id = container.id,
-                  name = container.name,
-                  issn = container.issn)
+        doc = cls(meta={"id": container.id}, id=container.id, name=container.name, issn=container.issn)
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'container'
+        name = "container"
         settings = {
-            'number_of_shards': 1,
+            "number_of_shards": 1,
             # single-node cluster: replicas only add write overhead
-            'number_of_replicas': 0
+            "number_of_replicas": 0,
         }
 
 
 class PlatformDoc(Document):
     id = edsl.Integer(required=True)
-    name = edsl.Text(copy_to=ALL_DATA_FIELD,
-                     analyzer=autocomplete_analyzer,
-                     search_analyzer='standard')
+    name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
 
     @classmethod
     def from_instance(cls, instance):
-        doc = cls(meta = {'id': instance.id},
-                  id = instance.id,
-                  name = instance.name)
+        doc = cls(meta={"id": instance.id}, id=instance.id, name=instance.name)
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'platform'
+        name = "platform"
         settings = {
-            'number_of_shards': 1,
+            "number_of_shards": 1,
             # single-node cluster: replicas only add write overhead
-            'number_of_replicas': 0
+            "number_of_replicas": 0,
         }
 
 
 class SponsorDoc(Document):
     id = edsl.Integer(required=True)
-    name = edsl.Text(copy_to=ALL_DATA_FIELD,
-                     analyzer=autocomplete_analyzer,
-                     search_analyzer='standard')
+    name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
 
     @classmethod
     def from_instance(cls, instance):
-        doc = cls(meta = {'id': instance.id},
-                  id = instance.id,
-                  name = instance.name)
+        doc = cls(meta={"id": instance.id}, id=instance.id, name=instance.name)
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'sponsor'
+        name = "sponsor"
         settings = {
-            'number_of_shards': 1,
+            "number_of_shards": 1,
             # single-node cluster: replicas only add write overhead
-            'number_of_replicas': 0
+            "number_of_replicas": 0,
         }
 
 
@@ -823,17 +793,15 @@ class TagDoc(Document):
 
     @classmethod
     def from_instance(cls, instance):
-        doc = cls(meta={'id': instance.id},
-                  id = instance.id,
-                  name = instance.name)
+        doc = cls(meta={"id": instance.id}, id=instance.id, name=instance.name)
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'tag'
+        name = "tag"
         settings = {
-            'number_of_shards': 1,
+            "number_of_shards": 1,
             # single-node cluster: replicas only add write overhead
-            'number_of_replicas': 0
+            "number_of_replicas": 0,
         }
 
 
@@ -842,16 +810,16 @@ class ModelDocumentationDoc(Document):
     name = edsl.Text(
         copy_to=ALL_DATA_FIELD,
         analyzer=autocomplete_analyzer,
-        search_analyzer='standard',
+        search_analyzer="standard",
     )
 
     @classmethod
     def from_instance(cls, instance):
-        doc = cls(meta={'id': instance.id}, id=instance.id, name=instance.name)
+        doc = cls(meta={"id": instance.id}, id=instance.id, name=instance.name)
         return doc.to_dict(include_meta=True)
 
     class Index:
-        name = 'model_documentation'
+        name = "model_documentation"
         settings = INDEX_SETTINGS
 
 
@@ -871,7 +839,7 @@ def _document_actions(doc_class, queryset):
 
 
 def _contribution_label(creator, percentage):
-    return '{0} ({1}%)'.format(creator, percentage)
+    return "{0} ({1}%)".format(creator, percentage)
 
 
 def _curator_contributor_data():
@@ -879,31 +847,31 @@ def _curator_contributor_data():
     rows = list(
         AuditLog.objects.filter(
             Q(table=publication_table) | Q(pub_id__isnull=False),
-            audit_command__action='MANUAL',
+            audit_command__action="MANUAL",
         )
         .annotate(
             search_publication_id=Case(
-                When(table=publication_table, then=F('row_id')),
-                default=F('pub_id'),
+                When(table=publication_table, then=F("row_id")),
+                default=F("pub_id"),
                 output_field=BigIntegerField(),
             )
         )
-        .values('search_publication_id', 'audit_command__creator__username')
+        .values("search_publication_id", "audit_command__creator__username")
         .annotate(
-            contribution_count=Count('id'),
-            last_contribution=Max('audit_command__date_added'),
+            contribution_count=Count("id"),
+            last_contribution=Max("audit_command__date_added"),
         )
     )
     totals = defaultdict(int)
     for row in rows:
-        totals[row['search_publication_id']] += row['contribution_count']
+        totals[row["search_publication_id"]] += row["contribution_count"]
 
     contributions = defaultdict(list)
     for row in rows:
-        publication_id = row['search_publication_id']
-        percentage = row['contribution_count'] * 100 // totals[publication_id]
-        value = _contribution_label(row['audit_command__creator__username'], percentage)
-        contributions[publication_id].append((row['last_contribution'], value))
+        publication_id = row["search_publication_id"]
+        percentage = row["contribution_count"] * 100 // totals[publication_id]
+        value = _contribution_label(row["audit_command__creator__username"], percentage)
+        contributions[publication_id].append((row["last_contribution"], value))
 
     return {
         publication_id: [value for _, value in sorted(values, reverse=True)]
@@ -912,13 +880,13 @@ def _curator_contributor_data():
 
 
 def _publication_documents(queryset, doc_class):
-    queryset = queryset.select_related('container', 'assigned_curator').prefetch_related(
-        'code_archive_urls',
-        'tags',
-        'sponsors',
-        'platforms',
-        'creators',
-        'model_documentation',
+    queryset = queryset.select_related("container", "assigned_curator").prefetch_related(
+        "code_archive_urls",
+        "tags",
+        "sponsors",
+        "platforms",
+        "creators",
+        "model_documentation",
     )
     if doc_class is not CuratorPublicationDoc:
         yield from _document_actions(doc_class, queryset)
@@ -940,8 +908,7 @@ def search_index_counts():
         PlatformDoc._index._name: Platform.objects.count(),
         SponsorDoc._index._name: Sponsor.objects.count(),
         TagDoc._index._name: Tag.objects.count(),
-        PublicationDoc._index._name: Publication.api.primary().filter(
-            status=Publication.Status.REVIEWED).count(),
+        PublicationDoc._index._name: Publication.api.primary().filter(status=Publication.Status.REVIEWED).count(),
         CuratorPublicationDoc._index._name: Publication.api.primary().count(),
     }
 
@@ -961,21 +928,22 @@ def bulk_index_all():
         for doc_class, queryset in related_querysets
     ]
 
-    public_publications = Publication.api.primary().filter(
-        status=Publication.Status.REVIEWED)
+    public_publications = Publication.api.primary().filter(status=Publication.Status.REVIEWED)
     curator_publications = Publication.api.primary()
-    builds.extend((
+    builds.extend(
         (
-            PublicationDoc,
-            _publication_documents(public_publications, PublicationDoc),
-            public_publications.count(),
-        ),
-        (
-            CuratorPublicationDoc,
-            _publication_documents(curator_publications, CuratorPublicationDoc),
-            curator_publications.count(),
-        ),
-    ))
+            (
+                PublicationDoc,
+                _publication_documents(public_publications, PublicationDoc),
+                public_publications.count(),
+            ),
+            (
+                CuratorPublicationDoc,
+                _publication_documents(curator_publications, CuratorPublicationDoc),
+                curator_publications.count(),
+            ),
+        )
+    )
     return rebuild_document_indices(client, builds)
 
 
@@ -990,10 +958,10 @@ def validate_search_indices():
         actual_counts[alias] = actual_count
         if actual_count != expected_count:
             raise SearchRebuildError(
-                "alias '{0}' has {1} documents; expected {2}".format(
-                    alias, actual_count, expected_count))
-    client.search(index=PublicationDoc._index._name, size=1, query={'match_all': {}})
-    client.search(index=CuratorPublicationDoc._index._name, size=1, query={'match_all': {}})
+                "alias '{0}' has {1} documents; expected {2}".format(alias, actual_count, expected_count)
+            )
+    client.search(index=PublicationDoc._index._name, size=1, query={"match_all": {}})
+    client.search(index=CuratorPublicationDoc._index._name, size=1, query={"match_all": {}})
     return actual_counts
 
 
@@ -1006,19 +974,23 @@ def _alias_checker(client):
         if alias not in known:
             known[alias] = _alias_target(client, alias) is not None
             if not known[alias]:
-                logger.warning('search alias %s does not exist; run rebuild_es_index before indexing publication %s',
-                               alias, publication_id)
+                logger.warning(
+                    "search alias %s does not exist; run rebuild_es_index before indexing publication %s",
+                    alias,
+                    publication_id,
+                )
         return known[alias]
+
     return exists
 
 
 def _index_action(doc_class, instance):
-    source = doc_class.from_instance(instance)['_source']
-    return {'_op_type': 'index', '_index': doc_class._index._name, '_id': instance.pk, '_source': source}
+    source = doc_class.from_instance(instance)["_source"]
+    return {"_op_type": "index", "_index": doc_class._index._name, "_id": instance.pk, "_source": source}
 
 
 def _delete_action(doc_class, pk):
-    return {'_op_type': 'delete', '_index': doc_class._index._name, '_id': pk}
+    return {"_op_type": "delete", "_index": doc_class._index._name, "_id": pk}
 
 
 def _apply_search_actions(client, actions):
@@ -1026,11 +998,10 @@ def _apply_search_actions(client, actions):
     actions = list(actions)
     if not actions:
         return
-    _, errors = bulk(client, actions, refresh='wait_for', raise_on_error=False, stats_only=False)
-    failures = [error for error in errors
-                if not ('delete' in error and error['delete'].get('status') == 404)]
+    _, errors = bulk(client, actions, refresh="wait_for", raise_on_error=False, stats_only=False)
+    failures = [error for error in errors if not ("delete" in error and error["delete"].get("status") == 404)]
     if failures:
-        raise BulkIndexError('{0} search document(s) failed to update'.format(len(failures)), failures)
+        raise BulkIndexError("{0} search document(s) failed to update".format(len(failures)), failures)
 
 
 def _related_instances(publication):
@@ -1054,23 +1025,29 @@ def refresh_search_documents(publication_ids=(), sender=None, related_ids=()):
     client = get_es_client()
     alias_exists = _alias_checker(client)
     actions = (
-        action for action in _search_actions(publication_ids, sender, related_ids)
-        if action['_op_type'] == 'delete' or alias_exists(action['_index'], action['_id'])
+        action
+        for action in _search_actions(publication_ids, sender, related_ids)
+        if action["_op_type"] == "delete" or alias_exists(action["_index"], action["_id"])
     )
     _apply_search_actions(client, actions)
 
 
 def _search_actions(publication_ids, sender, related_ids):
     requested_publication_ids = {int(pk) for pk in publication_ids}
-    publications = Publication.api.primary().filter(
-        pk__in=requested_publication_ids,
-    ).select_related('container', 'assigned_curator').prefetch_related(
-        'code_archive_urls',
-        'tags',
-        'sponsors',
-        'platforms',
-        'creators',
-        'model_documentation',
+    publications = (
+        Publication.api.primary()
+        .filter(
+            pk__in=requested_publication_ids,
+        )
+        .select_related("container", "assigned_curator")
+        .prefetch_related(
+            "code_archive_urls",
+            "tags",
+            "sponsors",
+            "platforms",
+            "creators",
+            "model_documentation",
+        )
     )
     publications_by_id = {publication.pk: publication for publication in publications}
 

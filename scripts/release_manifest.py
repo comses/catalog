@@ -105,7 +105,14 @@ def dependency_versions(image: str) -> dict[str, Any]:
 def build_facts(image: str) -> dict[str, str]:
     """The image's creation time and build-run label, so the manifest describes the published image, not this run."""
     created, workflow_run = output(
-        ["docker", "image", "inspect", image, "--format", "{{.Created}}\t{{index .Config.Labels \"" + BUILD_RUN_LABEL + "\"}}"]
+        [
+            "docker",
+            "image",
+            "inspect",
+            image,
+            "--format",
+            '{{.Created}}\t{{index .Config.Labels "' + BUILD_RUN_LABEL + '"}}',
+        ]
     ).split("\t", 1)
     built_at = datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(timezone.utc).replace(microsecond=0)
     if not workflow_run or workflow_run == "unknown":
@@ -116,7 +123,9 @@ def build_facts(image: str) -> dict[str, str]:
 def write(image: str, destination: Path) -> dict[str, Any]:
     validate_image(image)
     revision = output(["git", "rev-parse", "HEAD"], cwd=ROOT)
-    support = support_images([rendered_images(environment, image, revision) for environment in ("staging", "prod")], image)
+    support = support_images(
+        [rendered_images(environment, image, revision) for environment in ("staging", "prod")], image
+    )
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "kind": MANIFEST_KIND,

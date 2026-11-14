@@ -45,8 +45,6 @@ class ExportDataViewTest(BaseTest):
         header, row = rows
         self.assertEqual(header, CSV_DEFAULT_HEADER)
         self.assertEqual(row[header.index("title")], publication.title)
-        self.assertEqual(
-            row[header.index("author_names")], "Ada Lovelace; Alan Turing"
-        )
+        self.assertEqual(row[header.index("author_names")], "Ada Lovelace; Alan Turing")
         self.assertEqual(row[header.index("container__issn")], container.issn)
         self.assertEqual(row[header.index("container__name")], container.name)

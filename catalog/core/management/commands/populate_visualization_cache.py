@@ -9,16 +9,16 @@ logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    help = '''Build pandas dataframe cache of primary data'''
+    help = """Build pandas dataframe cache of primary data"""
 
     def add_arguments(self, parser):
         parser.add_argument(
-            '--clear',
-            action='store_true',
-            help='Clear application caches before rebuilding visualization data.',
+            "--clear",
+            action="store_true",
+            help="Clear application caches before rebuilding visualization data.",
         )
 
     def handle(self, *args, **options):
-        if options['clear']:
+        if options["clear"]:
             cache.clear()
         visualization_cache.get_or_create_many()

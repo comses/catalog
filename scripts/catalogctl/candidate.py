@@ -12,7 +12,17 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .common import CatalogError, append_json_line, atomic_json, fsync_directory, log, read_json, sha256_file, sha256_tree, utc_now
+from .common import (
+    CatalogError,
+    append_json_line,
+    atomic_json,
+    fsync_directory,
+    log,
+    read_json,
+    sha256_file,
+    sha256_tree,
+    utc_now,
+)
 from .constants import CONTROLLER_VERSION, DEPENDENCY_SERVICES, HOST_CANDIDATE_FIELDS, SCHEMA_VERSION, WRITER_SERVICES
 from .manifest import load_manifest, release_id
 from .search import SearchOperations
@@ -36,7 +46,14 @@ class CandidateOperations(SearchOperations):
         host = self.host()
         port = host.http_bind.rpartition(":")[2]
         listing = self.command_output(
-            ["docker", "ps", "--filter", f"publish={port}", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}']
+            [
+                "docker",
+                "ps",
+                "--filter",
+                f"publish={port}",
+                "--format",
+                '{{.Names}}\t{{.Label "com.docker.compose.project"}}',
+            ]
         )
         publishers = []
         for line in listing.splitlines():
@@ -51,9 +68,7 @@ class CandidateOperations(SearchOperations):
             raise CatalogError(
                 f"checkout HEAD {head} is not the manifest's Catalog commit; run git checkout --detach {revision}"
             )
-        status = self.command_output(
-            ["git", "status", "--porcelain", "--untracked-files=normal"], cwd=self.root
-        )
+        status = self.command_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=self.root)
         if status:
             raise CatalogError("candidate creation requires a clean checkout")
         citation_status = self.command_output(
@@ -63,27 +78,21 @@ class CandidateOperations(SearchOperations):
         if citation_status:
             raise CatalogError("citation submodule must be clean")
 
-        expected_citation = self.command_output(
-            ["git", "rev-parse", f"{revision}:citation"], cwd=self.root
-        )
-        citation_checkout = self.command_output(
-            ["git", "-C", "citation", "rev-parse", "HEAD"], cwd=self.root
-        )
+        expected_citation = self.command_output(["git", "rev-parse", f"{revision}:citation"], cwd=self.root)
+        citation_checkout = self.command_output(["git", "-C", "citation", "rev-parse", "HEAD"], cwd=self.root)
         if citation_checkout != expected_citation:
             raise CatalogError("citation checkout does not match the Catalog gitlink")
         return expected_citation
 
-    def pull_and_verify_image(
-        self, image: str, revision: str, citation_revision: str
-    ) -> dict[str, str]:
+    def pull_and_verify_image(self, image: str, revision: str, citation_revision: str) -> dict[str, str]:
         self.runner.run(["docker", "pull", image], capture=False)
-        labels_raw = self.command_output(
-            ["docker", "image", "inspect", image, "--format", "{{json .Config.Labels}}"]
-        )
+        labels_raw = self.command_output(["docker", "image", "inspect", image, "--format", "{{json .Config.Labels}}"])
         labels = json.loads(labels_raw or "{}")
         built_from = labels.get("org.opencontainers.image.revision")
         if built_from != revision:
-            raise CatalogError(f"image {image} was built from {built_from}, not the manifest's Catalog commit {revision}")
+            raise CatalogError(
+                f"image {image} was built from {built_from}, not the manifest's Catalog commit {revision}"
+            )
         image_citation_revision = labels.get("org.comses.catalog.citation-revision")
         if image_citation_revision != citation_revision:
             raise CatalogError("image Citation revision label does not match the Catalog gitlink")
@@ -264,7 +273,9 @@ class CandidateOperations(SearchOperations):
             return
         for stage in ("restore_status", "migration_status"):
             if candidate.get(stage) == "in_progress":
-                raise CatalogError(f"candidate {candidate['release_id']} has {stage} in progress; wait for it or investigate")
+                raise CatalogError(
+                    f"candidate {candidate['release_id']} has {stage} in progress; wait for it or investigate"
+                )
         if candidate.get("migration_applied"):
             raise CatalogError(
                 f"migrations were applied for candidate {candidate['release_id']}; the previous release "

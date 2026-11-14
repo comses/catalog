@@ -10,7 +10,17 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .common import CatalogError, atomic_json, atomic_write, fsync_directory, log, parse_utc, read_json, require_json, sha256_file
+from .common import (
+    CatalogError,
+    atomic_json,
+    atomic_write,
+    fsync_directory,
+    log,
+    parse_utc,
+    read_json,
+    require_json,
+    sha256_file,
+)
 from .database import DatabaseOperations
 from .manifest import release_id
 
@@ -24,7 +34,7 @@ class BackupOperations(DatabaseOperations):
         compose_file = self.active_compose()
         output = (self.manage(compose_file, "backup_database", "--wait", capture=True).stdout or "").strip()
         try:
-            result = json.loads(output[output.index("{"):])
+            result = json.loads(output[output.index("{") :])
         except (ValueError, json.JSONDecodeError) as error:
             raise CatalogError(f"backup_database printed no JSON result: {output[-500:]}") from error
         receipt = self.backup_receipt(result["archive"])
@@ -57,9 +67,8 @@ class BackupOperations(DatabaseOperations):
 
     @staticmethod
     def receipt_matches(receipt: dict[str, Any], release: dict[str, Any]) -> bool:
-        return (
-            receipt.get("revision") == release.get("bundle_revision")
-            and receipt.get("image") == release.get("image")
+        return receipt.get("revision") == release.get("bundle_revision") and receipt.get("image") == release.get(
+            "image"
         )
 
     def backup_marker_archive(self) -> str | None:
@@ -131,9 +140,11 @@ class BackupOperations(DatabaseOperations):
             path = directory / name
             if not path.exists() or not stat.S_ISREG(path.lstat().st_mode):
                 raise CatalogError(f"retained migration backup is missing or unsafe: {path}")
-        if (require_json(directory / "receipt.json") != receipt
-                or sha256_file(directory / "archive.dump") != receipt["sha256"]
-                or (directory / "archive.dump.sha256").read_text() != receipt["sha256"] + "  archive.dump\n"):
+        if (
+            require_json(directory / "receipt.json") != receipt
+            or sha256_file(directory / "archive.dump") != receipt["sha256"]
+            or (directory / "archive.dump.sha256").read_text() != receipt["sha256"] + "  archive.dump\n"
+        ):
             raise CatalogError("retained migration backup failed integrity verification")
         return receipt
 

@@ -246,7 +246,9 @@ class DatabaseOperations(HostOperations):
                     raise CatalogError("restored database has unvalidated constraints")
                 # The receipt and the swap's names are on disk before any rename, so an interrupted
                 # record can be finished later instead of leaving a restored database unrecorded.
-                receipt_path = self.write_restore_receipt(candidate, compose_file, user, dump, database, old_database, counts)
+                receipt_path = self.write_restore_receipt(
+                    candidate, compose_file, user, dump, database, old_database, counts
+                )
                 candidate = self.update_candidate(candidate, restore_receipt=str(receipt_path))
                 self.terminate_connections(compose_file, user, database)
                 self.terminate_connections(compose_file, user, temporary_database)
@@ -300,8 +302,14 @@ class DatabaseOperations(HostOperations):
             }
 
     def write_restore_receipt(
-        self, candidate: dict[str, Any], compose_file: Path, user: str, dump: Path,
-        database: str, retained_database: str, counts: dict[str, int],
+        self,
+        candidate: dict[str, Any],
+        compose_file: Path,
+        user: str,
+        dump: Path,
+        database: str,
+        retained_database: str,
+        counts: dict[str, int],
     ) -> Path:
         receipt = {
             "schema_version": SCHEMA_VERSION,
@@ -322,9 +330,10 @@ class DatabaseOperations(HostOperations):
         return receipt_path
 
     def database_exists(self, compose_file: Path, user: str, database: str) -> bool:
-        return self.psql(
-            compose_file, user, "postgres", f"SELECT count(*) FROM pg_database WHERE datname = '{database}';"
-        ) == "1"
+        return (
+            self.psql(compose_file, user, "postgres", f"SELECT count(*) FROM pg_database WHERE datname = '{database}';")
+            == "1"
+        )
 
     def reconcile_interrupted_restore(
         self, candidate: dict[str, Any], compose_file: Path, user: str, database: str

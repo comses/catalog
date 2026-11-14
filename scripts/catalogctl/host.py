@@ -16,7 +16,18 @@ from pathlib import Path
 from typing import Any
 
 from .common import CatalogError, atomic_write, log, read_json
-from .constants import CANONICAL_CHECKOUT, COMPOSE_PROJECT, DATABASE_NAME, DEFAULT_HTTP_BIND, HOST_DOMAINS, HOST_IDS, MAX_MAP_COUNT, MAX_MAP_COUNT_PATH, OPERATORS_GROUP, SRV_ROOT
+from .constants import (
+    CANONICAL_CHECKOUT,
+    COMPOSE_PROJECT,
+    DATABASE_NAME,
+    DEFAULT_HTTP_BIND,
+    HOST_DOMAINS,
+    HOST_IDS,
+    MAX_MAP_COUNT,
+    MAX_MAP_COUNT_PATH,
+    OPERATORS_GROUP,
+    SRV_ROOT,
+)
 from .core import ControllerBase
 from .layout import HostConfig, valid_http_bind
 
@@ -50,7 +61,9 @@ class HostOperations(ControllerBase):
 
     def require_operator(self) -> str:
         if os.geteuid() == 0:
-            raise CatalogError("run this as the deployment operator, not root; root steps on a host belong to the infrastructure")
+            raise CatalogError(
+                "run this as the deployment operator, not root; root steps on a host belong to the infrastructure"
+            )
         return getpass.getuser()
 
     def private_directories(self) -> tuple[Path, ...]:
@@ -112,7 +125,9 @@ class HostOperations(ControllerBase):
                 raise CatalogError(f"run the controller from the canonical checkout {CANONICAL_CHECKOUT}")
             mounted = self.command_output(["findmnt", "-n", "-o", "TARGET", "--mountpoint", str(SRV_ROOT)])
             if mounted != str(SRV_ROOT):
-                raise CatalogError(f"{SRV_ROOT} is not a mountpoint; the infrastructure mounts the persistent volume there")
+                raise CatalogError(
+                    f"{SRV_ROOT} is not a mountpoint; the infrastructure mounts the persistent volume there"
+                )
         for directory in self.private_directories():
             self.require_directory(directory, hint="run make storage-prepare")
         if stat.S_IMODE(self.layout.secrets.stat().st_mode) & 0o077:
@@ -232,22 +247,21 @@ class HostOperations(ControllerBase):
             try:
                 return parser.get(section, option, fallback="").strip()
             except configparser.Error as error:
-                raise CatalogError(f"config.ini {section}.{option} cannot be read as Django reads it: {error}") from error
+                raise CatalogError(
+                    f"config.ini {section}.{option} cannot be read as Django reads it: {error}"
+                ) from error
 
         required_options = [("db", "PASSWORD"), ("django", "SECRET_KEY")]
         if host.host_id == "prod":
             required_options.extend(
-                ("email", option)
-                for option in ("EMAIL_HOST", "EMAIL_PORT", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD")
+                ("email", option) for option in ("EMAIL_HOST", "EMAIL_PORT", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD")
             )
         missing_options = [
             f"{section}.{option}" for section, option in required_options if not setting(section, option)
         ]
         if missing_options:
             raise CatalogError(f"config.ini is missing required values: {', '.join(missing_options)}")
-        database_password = (self.layout.secrets / "postgres_password").read_text(
-            encoding="utf-8"
-        ).rstrip("\r\n")
+        database_password = (self.layout.secrets / "postgres_password").read_text(encoding="utf-8").rstrip("\r\n")
         if setting("db", "PASSWORD") != database_password:
             raise CatalogError("database passwords differ between config.ini and postgres_password")
         if host.host_id == "prod":

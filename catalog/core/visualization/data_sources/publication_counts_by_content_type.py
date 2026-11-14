@@ -7,8 +7,7 @@ logger = logging.getLogger(__name__)
 
 def create_dataset(query, top_matches_df, top_matches_selected_indices):
     df = top_matches_df
-    indices = [top_matches_selected_indices[i] for i in
-               range(min(len(top_matches_selected_indices), len(df.index)))]
+    indices = [top_matches_selected_indices[i] for i in range(min(len(top_matches_selected_indices), len(df.index)))]
     logger.info(indices)
     related_ids = df.id.iloc[indices].values
     api = data_cache.get_model_data_access_api(query.content_type)

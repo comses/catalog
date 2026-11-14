@@ -226,7 +226,13 @@ class ControllerTestCase(unittest.TestCase):
     def test_storage_prepare_creates_owner_only_directories_and_refuses_root(self) -> None:
         result = self.controller.storage_prepare()
 
-        for directory in (self.layout.secrets, self.layout.state, self.layout.releases, self.layout.shared / "mail", self.layout.reports):
+        for directory in (
+            self.layout.secrets,
+            self.layout.state,
+            self.layout.releases,
+            self.layout.shared / "mail",
+            self.layout.reports,
+        ):
             self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700, directory)
         self.assertTrue(self.layout.backups.is_dir())
         self.assertEqual(result["operator"], getpass.getuser())
@@ -322,7 +328,7 @@ class ControllerTestCase(unittest.TestCase):
             "[django]\nAUDIT_ACCOUNT_USERNAME=auditor\nRAVEN_PRIVATE_DSN=https://key@sentry.example/1\n"
             "RAVEN_PUBLIC_DSN=https://public@sentry.example/1\nSECRET_KEY=old-secret-key\n\n"
             "[email]\nEMAIL_HOST=smtp.example.org\nEMAIL_PORT=2525\nEMAIL_HOST_USER=mailer\n"
-            "EMAIL_HOST_PASSWORD=p%%ss\nEMAIL_SUBJECT_PREFIX=\"[catalog]\"\n",
+            'EMAIL_HOST_PASSWORD=p%%ss\nEMAIL_SUBJECT_PREFIX="[catalog]"\n',
             encoding="utf-8",
         )
 
@@ -367,7 +373,9 @@ class ControllerTestCase(unittest.TestCase):
         self.assertFalse(self.layout.system)
         self.assertEqual(layout.secrets, Path("/srv/apps/comses-catalog/docker/secrets"))
         self.assertEqual(layout.host_env, Path("/srv/apps/comses-catalog/docker/deploy/host.env"))
-        self.assertEqual(layout.canonical_compose, Path("/srv/apps/comses-catalog/docker/deploy/runtime/docker-compose.yml"))
+        self.assertEqual(
+            layout.canonical_compose, Path("/srv/apps/comses-catalog/docker/deploy/runtime/docker-compose.yml")
+        )
         self.assertEqual(layout.backups, Path("/srv/backups/comses_model_catalog"))
         self.assertEqual(layout.lock, Path("/srv/backups/comses_model_catalog/.backup.lock"))
         self.assertEqual(layout.backup_marker, Path("/srv/backups/comses_model_catalog/last-successful-backup"))
@@ -452,31 +460,33 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_inherited_lock_keeps_other_processes_out_between_phases(self) -> None:
         self.controller.storage_prepare()
-        with self.layout.lock.open('a+') as inherited:
+        with self.layout.lock.open("a+") as inherited:
             fcntl.flock(inherited, fcntl.LOCK_EX | fcntl.LOCK_NB)
             code = (
-                'from pathlib import Path; from catalogctl import Controller, Layout; '
-                f'c = Controller(Path({str(ROOT)!r}), Layout(Path({str(self.layout.root)!r}), '
-                f'Path({str(self.layout.backups)!r}))); '
-                'context = c.locked(); context.__enter__(); context.__exit__(None, None, None)'
+                "from pathlib import Path; from catalogctl import Controller, Layout; "
+                f"c = Controller(Path({str(ROOT)!r}), Layout(Path({str(self.layout.root)!r}), "
+                f"Path({str(self.layout.backups)!r}))); "
+                "context = c.locked(); context.__enter__(); context.__exit__(None, None, None)"
             )
             subprocess.run(
-                [sys.executable, '-c', code], check=True, timeout=3,
-                env={**os.environ, 'PYTHONPATH': str(ROOT / 'scripts'),
-                     'CATALOG_LOCK_FD': str(inherited.fileno())},
-                pass_fds=(inherited.fileno(),), capture_output=True,
+                [sys.executable, "-c", code],
+                check=True,
+                timeout=3,
+                env={**os.environ, "PYTHONPATH": str(ROOT / "scripts"), "CATALOG_LOCK_FD": str(inherited.fileno())},
+                pass_fds=(inherited.fileno(),),
+                capture_output=True,
             )
-            with self.layout.lock.open('r') as competing:
+            with self.layout.lock.open("r") as competing:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_inherited_lock_must_name_the_host_backup_lock(self) -> None:
         self.controller.storage_prepare()
-        with (self.layout.backups / 'wrong.lock').open('a+') as unrelated:
+        with (self.layout.backups / "wrong.lock").open("a+") as unrelated:
             with mock.patch.dict(os.environ, CATALOG_LOCK_FD=str(unrelated.fileno())):
-                with self.assertRaisesRegex(catalogctl.CatalogError, 'inherited lock'):
+                with self.assertRaisesRegex(catalogctl.CatalogError, "inherited lock"):
                     with self.controller.locked():
-                        self.fail('accepted a different lock file')
+                        self.fail("accepted a different lock file")
 
     def test_nested_phases_take_the_host_lock_once(self) -> None:
         self.controller.storage_prepare()
@@ -793,7 +803,9 @@ class ControllerTestCase(unittest.TestCase):
     def write_backup(self, release: dict[str, Any], *, created_at: datetime | None = None) -> dict[str, Any]:
         """Stands in for the application's backup_database command: dump, checksum, receipt and marker."""
         self.backup_count += 1
-        created = (created_at or datetime.now(timezone.utc)).replace(microsecond=0) + timedelta(seconds=self.backup_count)
+        created = (created_at or datetime.now(timezone.utc)).replace(microsecond=0) + timedelta(
+            seconds=self.backup_count
+        )
         archive = f"comses_catalog-{created:%Y%m%dT%H%M%SZ}.dump"
         self.layout.backups.mkdir(parents=True, exist_ok=True)
         artifact = self.layout.backups / archive
@@ -814,7 +826,9 @@ class ControllerTestCase(unittest.TestCase):
         }
         (self.layout.backups / f"{archive}.sha256").write_text(f"{receipt['sha256']}  {archive}\n", encoding="utf-8")
         catalogctl.atomic_json(self.layout.backups / f"{archive}.json", receipt)
-        self.layout.backup_marker.write_text(f"timestamp={receipt['created_at']}\narchive={archive}\n", encoding="utf-8")
+        self.layout.backup_marker.write_text(
+            f"timestamp={receipt['created_at']}\narchive={archive}\n", encoding="utf-8"
+        )
         return receipt
 
     def run_backup(self, release: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -822,7 +836,9 @@ class ControllerTestCase(unittest.TestCase):
 
         def backup_database(_compose: Path, *arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
             receipt = self.write_backup(active)
-            output = json.dumps({"phase": "backup", "ok": True, "archive": receipt["archive"], "sha256": receipt["sha256"]})
+            output = json.dumps(
+                {"phase": "backup", "ok": True, "archive": receipt["archive"], "sha256": receipt["sha256"]}
+            )
             return subprocess.CompletedProcess(list(arguments), 0, f"Container db Running\n{output}\n", "")
 
         with mock.patch.object(self.controller, "manage", side_effect=backup_database) as manage:
@@ -869,7 +885,9 @@ class ControllerTestCase(unittest.TestCase):
         self.provision()
         self.write_active()
         with (
-            mock.patch.object(self.controller, "manage", return_value=subprocess.CompletedProcess([], 0, "no result", "")),
+            mock.patch.object(
+                self.controller, "manage", return_value=subprocess.CompletedProcess([], 0, "no result", "")
+            ),
             self.assertRaisesRegex(catalogctl.CatalogError, "printed no JSON result"),
         ):
             self.controller.backup()
@@ -885,7 +903,9 @@ class ControllerTestCase(unittest.TestCase):
         self.assertEqual(current["archive"], backup["archive"])
         self.assertTrue(current["verified"])
         self.assertTrue(current["marker_matches"])
-        self.assertEqual(current["release_id"], catalogctl.release_id("e" * 40, "ghcr.io/comses/catalog@sha256:" + "f" * 64))
+        self.assertEqual(
+            current["release_id"], catalogctl.release_id("e" * 40, "ghcr.io/comses/catalog@sha256:" + "f" * 64)
+        )
 
         receipt_path = self.layout.backups / f"{backup['archive']}.json"
         receipt = catalogctl.require_json(receipt_path)
@@ -1089,7 +1109,9 @@ class ControllerTestCase(unittest.TestCase):
                 self.write_candidate()
                 with (
                     mock.patch.object(self.controller, "compose"),
-                    mock.patch.object(self.controller, "manage", side_effect=self.migration_commands([], failing=failing)),
+                    mock.patch.object(
+                        self.controller, "manage", side_effect=self.migration_commands([], failing=failing)
+                    ),
                     self.assertRaisesRegex(catalogctl.CatalogError, message),
                 ):
                     self.controller.migrate(True)
@@ -1131,8 +1153,11 @@ class ControllerTestCase(unittest.TestCase):
         receipt = self.write_backup(active)
         reference = self.controller.select_migration_backup({}, active)
         candidate = self.write_candidate(
-            migration_backup=reference, migration_started_at=catalogctl.utc_now(),
-            migration_applied=True, migration_status="unmigrated", drain_status="drained",
+            migration_backup=reference,
+            migration_started_at=catalogctl.utc_now(),
+            migration_applied=True,
+            migration_status="unmigrated",
+            drain_status="drained",
         )
         return active, receipt, reference, candidate
 
@@ -1141,11 +1166,13 @@ class ControllerTestCase(unittest.TestCase):
         for suffix in ("", ".json", ".sha256"):
             (self.layout.backups / (receipt["archive"] + suffix)).unlink()
         from catalogctl import backup as backup_module
+
         with mock.patch.object(backup_module, "datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=31)
             self.assertEqual(self.controller.select_migration_backup(candidate, active), reference)
-            with mock.patch.object(self.controller, "compose"), mock.patch.object(
-                self.controller, "manage", side_effect=self.migration_commands([])
+            with (
+                mock.patch.object(self.controller, "compose"),
+                mock.patch.object(self.controller, "manage", side_effect=self.migration_commands([])),
             ):
                 self.assertEqual(self.controller.migrate(True)["backup"], receipt["archive"])
 
@@ -1164,6 +1191,7 @@ class ControllerTestCase(unittest.TestCase):
     def test_unstarted_retained_backup_does_not_waive_freshness(self):
         active, _, reference, _ = self.migration_backup_fixture()
         from catalogctl import backup as backup_module
+
         with mock.patch.object(backup_module, "datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime.now(timezone.utc) + timedelta(hours=25)
             with self.assertRaisesRegex(catalogctl.CatalogError, "24 hours"):
@@ -1201,9 +1229,12 @@ class ControllerTestCase(unittest.TestCase):
         self.write_backup(active)
         self.write_candidate(drain_status="drained")
         from catalogctl import backup as backup_module
-        with mock.patch.object(self.controller, "compose"), mock.patch.object(
-            backup_module, "fsync_directory", side_effect=OSError("interrupted")
-        ), mock.patch.object(self.controller, "manage") as manage:
+
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(backup_module, "fsync_directory", side_effect=OSError("interrupted")),
+            mock.patch.object(self.controller, "manage") as manage,
+        ):
             with self.assertRaises(OSError):
                 self.controller.migrate(True)
         manage.assert_not_called()
@@ -1225,25 +1256,36 @@ class ControllerTestCase(unittest.TestCase):
         active = self.write_active()
         self.write_backup(active)
         self.write_candidate(drain_status="drained")
+
         def interrupted(*args, **kwargs):
             state = catalogctl.require_json(self.layout.candidate)
             self.assertTrue(state["migration_started_at"])
             self.controller.verify_migration_backup(state["migration_backup"], active)
             raise KeyboardInterrupt()
-        with mock.patch.object(self.controller, "compose"), mock.patch.object(
-            self.controller, "manage", side_effect=interrupted
-        ), self.assertRaises(KeyboardInterrupt):
+
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "manage", side_effect=interrupted),
+            self.assertRaises(KeyboardInterrupt),
+        ):
             self.controller.migrate(True)
         self.assertEqual(catalogctl.require_json(self.layout.candidate)["migration_status"], "in_progress")
 
     def test_cleanup_interruption_leaves_journal_for_idempotent_completion(self):
         active, receipt, reference, candidate = self.migration_backup_fixture()
-        journal = {"operation": "deploy", "operation_id": "cleanup-test", "checkpoint": "committed",
-                   "new_active": active, "candidate": candidate}
+        journal = {
+            "operation": "deploy",
+            "operation_id": "cleanup-test",
+            "checkpoint": "committed",
+            "new_active": active,
+            "candidate": candidate,
+        }
         self.controller.write_journal(journal)
+
         def interrupted(_candidate):
             (self.controller.retained_backup_directory(reference) / "archive.dump").unlink()
             raise OSError("interrupted cleanup")
+
         with mock.patch.object(self.controller, "release_migration_backup", side_effect=interrupted):
             with self.assertRaises(OSError):
                 self.controller.complete_transition(journal)
@@ -1260,9 +1302,11 @@ class ControllerTestCase(unittest.TestCase):
         active = self.write_active()
         self.write_backup(active)
         self.write_candidate(drain_status="drained")
-        with mock.patch.object(self.controller, "compose"), mock.patch.object(
-            self.controller, "update_candidate", side_effect=OSError("state write failed")
-        ), mock.patch.object(self.controller, "manage") as manage:
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "update_candidate", side_effect=OSError("state write failed")),
+            mock.patch.object(self.controller, "manage") as manage,
+        ):
             with self.assertRaises(OSError):
                 self.controller.migrate(True)
         manage.assert_not_called()
@@ -1298,9 +1342,7 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_alias_snapshot_includes_model_documentation(self) -> None:
         response = {
-            "model_documentation-20260920t120000z": {
-                "aliases": {"model_documentation": {}}
-            },
+            "model_documentation-20260920t120000z": {"aliases": {"model_documentation": {}}},
             "unmanaged-index": {"aliases": {"unmanaged": {}}},
         }
         with mock.patch.object(
@@ -1329,8 +1371,12 @@ class ControllerTestCase(unittest.TestCase):
 
         events: list[object] = []
         with (
-            mock.patch.object(self.controller, "compose", side_effect=lambda _path, *arguments, **_kwargs: events.append(arguments)),
-            mock.patch.object(self.controller, "set_alias_targets", side_effect=lambda *_args: events.append("aliases")) as restore_aliases,
+            mock.patch.object(
+                self.controller, "compose", side_effect=lambda _path, *arguments, **_kwargs: events.append(arguments)
+            ),
+            mock.patch.object(
+                self.controller, "set_alias_targets", side_effect=lambda *_args: events.append("aliases")
+            ) as restore_aliases,
             mock.patch.object(
                 self.controller,
                 "alias_targets",
@@ -1422,7 +1468,8 @@ class ControllerTestCase(unittest.TestCase):
     def test_activation_switches_search_to_the_validated_generation_after_a_recovery(self) -> None:
         self.provision()
         self.write_active(search_aliases={"publication": "publication-old"})
-        self.write_candidate(drain_status="drained",
+        self.write_candidate(
+            drain_status="drained",
             restore_status="not_required",
             migration_status="succeeded",
             data_rebuild_status="succeeded",
@@ -1453,7 +1500,9 @@ class ControllerTestCase(unittest.TestCase):
             events,
             [("migrate", "--check"), {"publication": "publication-new"}, ("validate_search_indexes",), "up"],
         )
-        self.assertEqual(catalogctl.require_json(self.layout.active)["search_aliases"], {"publication": "publication-new"})
+        self.assertEqual(
+            catalogctl.require_json(self.layout.active)["search_aliases"], {"publication": "publication-new"}
+        )
 
     def test_activation_waits_for_another_stack_to_release_the_http_port(self) -> None:
         self.provision()
@@ -1645,7 +1694,9 @@ class ControllerTestCase(unittest.TestCase):
         # Once the new runtime is verified (runtime-ready), nothing reverts it: a crash while the
         # state files are being written leaves a journal that recover finalizes.
         self.provision()
-        candidate = self.write_candidate(drain_status="drained", migration_status="succeeded", data_rebuild_status="succeeded")
+        candidate = self.write_candidate(
+            drain_status="drained", migration_status="succeeded", data_rebuild_status="succeeded"
+        )
         previous = self.write_active()
         self.write_state(self.layout.rollback, release_id="older-release")
         update_journal = self.controller.update_journal
@@ -1769,8 +1820,17 @@ class ControllerTestCase(unittest.TestCase):
         new_active = {
             key: candidate[key]
             for key in (
-                "host_id", "release_id", "image", "bundle_revision", "citation_revision", "manifest_sha256",
-                "compose_file", "compose_sha256", "release_dir", "bundle_sha256", "support_images",
+                "host_id",
+                "release_id",
+                "image",
+                "bundle_revision",
+                "citation_revision",
+                "manifest_sha256",
+                "compose_file",
+                "compose_sha256",
+                "release_dir",
+                "bundle_sha256",
+                "support_images",
             )
         }
         new_active.update(schema_version=catalogctl.SCHEMA_VERSION, search_aliases={"publication": "publication-new"})
@@ -1809,7 +1869,9 @@ class ControllerTestCase(unittest.TestCase):
     def test_host_check_names_a_setting_django_cannot_read(self) -> None:
         self.provision()
         config = self.layout.secrets / "config.ini"
-        config.write_text(config.read_text(encoding="utf-8").replace("SECRET_KEY=", "SECRET_KEY=100%", 1), encoding="utf-8")
+        config.write_text(
+            config.read_text(encoding="utf-8").replace("SECRET_KEY=", "SECRET_KEY=100%", 1), encoding="utf-8"
+        )
         with (
             mock.patch.object(self.controller, "command_output", return_value=""),
             mock.patch.object(catalogctl.host, "MAX_MAP_COUNT_PATH", Path(self.temporary.name) / "absent"),
@@ -1846,11 +1908,14 @@ class ControllerTestCase(unittest.TestCase):
                 compose.assert_not_called()
                 self.assertFalse(self.layout.journal.exists())
 
-    def test_rollback_stops_the_writers_rebuilds_search_with_the_previous_release_and_invalidates_the_candidate(self) -> None:
+    def test_rollback_stops_the_writers_rebuilds_search_with_the_previous_release_and_invalidates_the_candidate(
+        self,
+    ) -> None:
         # The previous generations are snapshots of an older database, so the previous release rebuilds
         # them with its own code while no writer runs; a candidate's drain and generations are stale after.
-        active, rollback = self.rollback_fixture(drain_status="drained", migration_status="succeeded",
-                                                 data_rebuild_status="succeeded")
+        active, rollback = self.rollback_fixture(
+            drain_status="drained", migration_status="succeeded", data_rebuild_status="succeeded"
+        )
         calls: list[tuple[str, tuple[str, ...]]] = []
 
         def compose(path: Path, *arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -1876,7 +1941,9 @@ class ControllerTestCase(unittest.TestCase):
             [("rebuild_es_index",), ("validate_search_indexes",), ("populate_visualization_cache", "--clear")],
         )
         self.assertTrue(all(Path(call.args[0]).parent.name == "a" for call in manage.call_args_list))
-        self.assertEqual(catalogctl.require_json(self.layout.active)["search_aliases"], {"publication": "publication-a2"})
+        self.assertEqual(
+            catalogctl.require_json(self.layout.active)["search_aliases"], {"publication": "publication-a2"}
+        )
         self.assertEqual(catalogctl.require_json(self.layout.rollback)["release_id"], active["release_id"])
         candidate = catalogctl.require_json(self.layout.candidate)
         self.assertEqual((candidate["drain_status"], candidate["data_rebuild_status"]), ("pending", "pending"))
@@ -1897,7 +1964,9 @@ class ControllerTestCase(unittest.TestCase):
             mock.patch.object(self.controller, "manage"),
             mock.patch.object(self.controller, "alias_targets", return_value={"publication": "publication-new"}),
             mock.patch.object(self.controller, "compose"),
-            mock.patch.object(self.controller, "verify_runtime", side_effect=[catalogctl.CatalogError("no answer"), None]),
+            mock.patch.object(
+                self.controller, "verify_runtime", side_effect=[catalogctl.CatalogError("no answer"), None]
+            ),
             mock.patch.object(self.controller, "publish_runtime"),
             self.assertRaisesRegex(catalogctl.CatalogError, "prior runtime recovered=True"),
         ):
@@ -1926,30 +1995,42 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_failed_start_invalidates_candidate_before_writers_can_run(self) -> None:
         self.rollback_fixture(drain_status="drained", migration_status="succeeded", data_rebuild_status="succeeded")
+
         def partial_start(*args, **kwargs):
             candidate = catalogctl.require_json(self.layout.candidate)
             self.assertEqual(candidate["drain_status"], "pending")
             self.assertEqual(candidate["data_rebuild_status"], "pending")
             raise catalogctl.CatalogError("partial startup")
+
         with mock.patch.object(self.controller, "compose", side_effect=partial_start):
             with self.assertRaisesRegex(catalogctl.CatalogError, "partial startup"):
                 self.controller.start()
 
     def test_rollback_finalization_invalidates_before_start_and_journal_removal(self) -> None:
-        active, rollback = self.rollback_fixture(drain_status="drained", migration_status="succeeded",
-                                                 data_rebuild_status="succeeded")
-        self.write_state(self.layout.journal, operation="rollback", operation_id="rollback-1",
-                         checkpoint="runtime-ready", new_active=rollback, new_rollback=active)
+        active, rollback = self.rollback_fixture(
+            drain_status="drained", migration_status="succeeded", data_rebuild_status="succeeded"
+        )
+        self.write_state(
+            self.layout.journal,
+            operation="rollback",
+            operation_id="rollback-1",
+            checkpoint="runtime-ready",
+            new_active=rollback,
+            new_rollback=active,
+        )
+
         def start(*args, **kwargs):
             self.assertEqual(catalogctl.require_json(self.layout.candidate)["drain_status"], "pending")
+
         with mock.patch.object(self.controller, "start_release", side_effect=start):
             self.controller.recover()
         self.assertFalse(self.layout.journal.exists())
 
     def test_replacement_inherits_restore_swap_names(self) -> None:
         self.provision()
-        self.write_candidate(restore_status="pending", restore_temporary_database="restoring",
-                             restore_retained_database="retained")
+        self.write_candidate(
+            restore_status="pending", restore_temporary_database="restoring", restore_retained_database="retained"
+        )
         manifest, _ = self.write_manifest()
         with self.prepare_environment():
             self.controller.prepare(manifest)
@@ -1963,10 +2044,12 @@ class ControllerTestCase(unittest.TestCase):
         catalogctl.atomic_json(self.layout.active, active)
         aliases = {"publication": "c"}
         indices = {"b", "c"}
+
         def switch(_compose, targets):
             self.assertFalse(set(targets.values()) - indices)
             aliases.clear()
             aliases.update(targets)
+
         def manage(_compose, command, *args, **kwargs):
             if command == "rebuild_es_index":
                 previous = set(aliases.values())
@@ -1975,11 +2058,14 @@ class ControllerTestCase(unittest.TestCase):
                 aliases.update(publication="d")
             if command == "populate_visualization_cache":
                 raise catalogctl.CatalogError("cache failed")
-        with (mock.patch.object(self.controller, "compose"),
-              mock.patch.object(self.controller, "manage", side_effect=manage),
-              mock.patch.object(self.controller, "set_alias_targets", side_effect=switch),
-              mock.patch.object(self.controller, "alias_targets", side_effect=lambda *_: dict(aliases)),
-              mock.patch.object(self.controller, "verify_runtime")):
+
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "manage", side_effect=manage),
+            mock.patch.object(self.controller, "set_alias_targets", side_effect=switch),
+            mock.patch.object(self.controller, "alias_targets", side_effect=lambda *_: dict(aliases)),
+            mock.patch.object(self.controller, "verify_runtime"),
+        ):
             with self.assertRaisesRegex(catalogctl.CatalogError, "cache failed"):
                 self.controller.rebuild()
             self.assertIn("b", indices)
@@ -2008,10 +2094,17 @@ class ControllerTestCase(unittest.TestCase):
         self.provision()
         receipt_path = self.layout.receipts / "restores" / f"restore-{RELEASE_ID}.json"
         counts = {"citation_publication": 5, "primary_publication": 2}
-        catalogctl.atomic_json(receipt_path, {
-            "schema_version": catalogctl.SCHEMA_VERSION, "kind": "restore", "database": "comses_catalog",
-            "retained_database": "comses_catalog_before_x", "counts": counts, "sha256": "e" * 64,
-        })
+        catalogctl.atomic_json(
+            receipt_path,
+            {
+                "schema_version": catalogctl.SCHEMA_VERSION,
+                "kind": "restore",
+                "database": "comses_catalog",
+                "retained_database": "comses_catalog_before_x",
+                "counts": counts,
+                "sha256": "e" * 64,
+            },
+        )
         self.write_candidate(
             restore_status="pending",
             restore_receipt=str(receipt_path),
@@ -2037,13 +2130,25 @@ class ControllerTestCase(unittest.TestCase):
         self.provision()
         counts = {"citation_publication": 5, "primary_publication": 2}
         receipt_path = self.layout.receipts / "restores" / f"restore-{RELEASE_ID}.json"
-        catalogctl.atomic_json(receipt_path, {
-            "schema_version": catalogctl.SCHEMA_VERSION, "kind": "restore", "database": "comses_catalog",
-            "retained_database": "comses_catalog_before_x", "counts": counts, "sha256": "e" * 64,
-        })
-        self.write_candidate(restore_status="pending", restore_receipt=str(receipt_path), restore_sha256="e" * 64,
-                             restore_temporary_database="comses_catalog_restore_x",
-                             restore_retained_database="comses_catalog_before_x", **candidate)
+        catalogctl.atomic_json(
+            receipt_path,
+            {
+                "schema_version": catalogctl.SCHEMA_VERSION,
+                "kind": "restore",
+                "database": "comses_catalog",
+                "retained_database": "comses_catalog_before_x",
+                "counts": counts,
+                "sha256": "e" * 64,
+            },
+        )
+        self.write_candidate(
+            restore_status="pending",
+            restore_receipt=str(receipt_path),
+            restore_sha256="e" * 64,
+            restore_temporary_database="comses_catalog_restore_x",
+            restore_retained_database="comses_catalog_before_x",
+            **candidate,
+        )
         dump = Path(self.temporary.name) / "catalog.sql"
         dump.write_text("SELECT 1;\n", encoding="utf-8")
         return dump, counts
@@ -2091,13 +2196,17 @@ class ControllerTestCase(unittest.TestCase):
         with (
             mock.patch.object(self.controller, "compose"),
             mock.patch.object(self.controller, "db_identity", return_value=("catalog", "comses_catalog")),
-            mock.patch.object(self.controller, "database_counts", return_value={"citation_publication": 0, "primary_publication": 0}),
+            mock.patch.object(
+                self.controller, "database_counts", return_value={"citation_publication": 0, "primary_publication": 0}
+            ),
             mock.patch.object(self.controller, "psql", side_effect=psql),
             mock.patch.object(self.controller.runner, "run"),
             mock.patch.object(self.controller, "postgres_versions", return_value={}),
             mock.patch("subprocess.Popen") as popen,
         ):
-            popen.return_value.wait.return_value = 1  # the fresh attempt fails at the plain restore; that is not under test
+            popen.return_value.wait.return_value = (
+                1  # the fresh attempt fails at the plain restore; that is not under test
+            )
             with self.assertRaisesRegex(catalogctl.CatalogError, "plain SQL restore failed"):
                 self.controller.restore(dump, "comses_catalog")
 

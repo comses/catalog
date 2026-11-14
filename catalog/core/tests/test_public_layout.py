@@ -6,10 +6,7 @@ from .common import BaseTest
 class PublicLayoutTest(BaseTest):
     @mock.patch("catalog.core.views.PublicationDocSearch")
     def test_public_search_includes_footer(self, publication_search):
-        search = (
-            publication_search.return_value.find.return_value.__getitem__.return_value
-            .agg_by_count.return_value
-        )
+        search = publication_search.return_value.find.return_value.__getitem__.return_value.agg_by_count.return_value
         results = mock.MagicMock()
         results.hits.total = 0
         results.__iter__.return_value = iter(())
