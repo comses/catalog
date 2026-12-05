@@ -18,9 +18,8 @@ LABEL org.opencontainers.image.source="${CATALOG_SOURCE}" \
 # OS-level operational tooling preserved from the legacy Focal image:
 # git/curl for ops. The PostgreSQL 18 client comes from
 # PGDG, the same build the postgres:18 image uses, for the in-container
-# backups. The legacy build toolchain (libpq-dev, libxml2-dev, python3-dev,
-# python3-pip, python3-setuptools) is no longer needed: the locked uv
-# environment installs prebuilt wheels only.
+# backups. The locked dependencies install without the legacy system
+# Python and native build toolchain packages.
 RUN apt-get update \
     && apt-get install --no-install-recommends -q -y \
         ca-certificates \
@@ -39,9 +38,8 @@ RUN apt-get update \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
-# Reproducible dependency management, pinned to the uv version that
-# produces and validates the root uv.lock.
-RUN pip install --no-cache-dir "uv==0.10.10"
+# Pin Astral's multi-platform uv image for reproducible locked installs.
+COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /usr/local/bin/
 
 WORKDIR /code
 
