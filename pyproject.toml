@@ -17,16 +17,14 @@ dependencies = [
   # Local path dependency on the citation submodule (pinned via gitlink),
   # declared as editable in [tool.uv.sources] below.
   "citation",
-  # Django is pinned to the same constraint citation declares (Django~=5.2.17)
-  # so both projects resolve to a single compatible 5.2.x release.
-  "Django~=5.2.17",
+  # Stay on the Django 5.2 LTS series shared with Citation.
+  "Django~=5.2.20",
   "django-bootstrap3~=26.2",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "django-extensions~=4.1",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "django-model-utils~=5.0.0",
-  # Shared with citation - constraint follows citation/pyproject.toml exactly.
-  "djangorestframework~=3.18.0",
+  "djangorestframework~=3.18.3",
   # Replaces abandoned django-cas-client.
   "django-cas-ng~=5.1.1",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
@@ -55,7 +53,7 @@ dependencies = [
   # the transitive Django floor.
   "sqlparse>=0.5.0",
   # Production WSGI runtime (replaces the legacy uWSGI runtime).
-  "gunicorn==26.2.0",
+  "gunicorn==27.0.1",
 ]
 
 [dependency-groups]
@@ -66,7 +64,7 @@ dev = [
   "ipython",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "invoke~=3.0.3",
-  "ruff==0.16.3",
+  "ruff==0.17.6",
 ]
 
 [tool.uv.sources]
