@@ -1576,6 +1576,28 @@ class ControllerTestCase(unittest.TestCase):
         history = json.loads(self.layout.history.read_text().strip())
         self.assertEqual(history["result"], "failed-recovered")
 
+    def test_failed_first_activation_keeps_dependencies_and_journals_cleanup_failure(self):
+        self.provision()
+        self.write_candidate(migration_status="succeeded", data_rebuild_status="succeeded")
+        with (
+            mock.patch.object(self.controller, "manage"),
+            mock.patch.object(self.controller, "snapshot_logs"),
+            mock.patch.object(self.controller, "start_release", side_effect=catalogctl.CatalogError("startup failed")),
+            mock.patch.object(
+                self.controller, "compose", side_effect=catalogctl.CatalogError("cleanup failed")
+            ) as cleanup,
+            self.assertRaisesRegex(catalogctl.CatalogError, "prior runtime recovered=False"),
+        ):
+            self.controller.activate()
+        compose_file = Path(self.controller.candidate_state()["compose_file"])
+        cleanup.assert_called_once_with(compose_file, "rm", "-s", "-f", "nginx", "scheduler", "django", capture=False)
+        self.assertTrue(self.layout.journal.exists())
+        with mock.patch.object(self.controller, "compose"), mock.patch.object(self.controller, "snapshot_logs"):
+            self.controller.recover()
+        self.assertFalse(self.layout.journal.exists())
+        with mock.patch.object(self.controller, "manage"), mock.patch.object(self.controller, "start_release"):
+            self.assertTrue(self.controller.activate()["ok"])
+
     def test_runtime_check_requests_through_nginx_and_never_tests_its_config(self) -> None:
         # nginx -t opens the listening sockets, so on a slow host it races the starting
         # master for port 80; the healthcheck and the request prove the runtime instead.
@@ -1996,12 +2018,17 @@ class ControllerTestCase(unittest.TestCase):
         self.rollback_fixture(drain_status="drained", migration_status="succeeded", data_rebuild_status="succeeded")
 
         def partial_start(*args, **kwargs):
+            if "--no-build" not in args:
+                return
             candidate = catalogctl.require_json(self.layout.candidate)
             self.assertEqual(candidate["drain_status"], "pending")
             self.assertEqual(candidate["data_rebuild_status"], "pending")
             raise catalogctl.CatalogError("partial startup")
 
-        with mock.patch.object(self.controller, "compose", side_effect=partial_start):
+        with (
+            mock.patch.object(self.controller, "compose", side_effect=partial_start),
+            mock.patch.object(self.controller, "set_alias_targets"),
+        ):
             with self.assertRaisesRegex(catalogctl.CatalogError, "partial startup"):
                 self.controller.start()
 
@@ -2224,11 +2251,24 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_start_returns_the_previous_release_only_while_the_schema_is_untouched(self) -> None:
         self.provision()
-        self.write_active()
+        aliases = {"publication": "publication-previous"}
+        self.write_active(search_aliases=aliases)
         self.write_candidate(restore_status="not_required", drain_status="drained", migration_applied=False)
-        with mock.patch.object(self.controller, "compose") as compose:
+        calls = mock.Mock()
+        with (
+            mock.patch.object(self.controller, "compose", calls.compose),
+            mock.patch.object(self.controller, "set_alias_targets", calls.aliases),
+        ):
             self.controller.start()
-        compose.assert_called_once()
+        compose_file = self.layout.canonical_compose
+        self.assertEqual(
+            calls.mock_calls,
+            [
+                mock.call.compose(compose_file, "up", "-d", "--wait", "db", "redis", "elasticsearch", capture=False),
+                mock.call.aliases(compose_file, aliases),
+                mock.call.compose(compose_file, "up", "-d", "--no-build", "--wait", capture=False),
+            ],
+        )
         self.assertEqual(catalogctl.require_json(self.layout.candidate)["drain_status"], "pending")
 
         self.write_candidate(restore_status="not_required", drain_status="drained", migration_applied=True)

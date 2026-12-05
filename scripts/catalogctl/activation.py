@@ -11,7 +11,7 @@ from typing import Any
 
 from .candidate import CandidateOperations
 from .common import CatalogError, append_json_line, atomic_json, atomic_write, log, read_json, require_json, utc_now
-from .constants import DEPENDENCY_SERVICES, FINALIZABLE_CHECKPOINTS, SCHEMA_VERSION
+from .constants import DEPENDENCY_SERVICES, FINALIZABLE_CHECKPOINTS, SCHEMA_VERSION, WRITER_SERVICES
 
 
 class ActivationOperations(CandidateOperations):
@@ -185,7 +185,7 @@ class ActivationOperations(CandidateOperations):
                 self.writers_resumed()
                 self.start_release(self.verify_release_artifact(active, "active"), active.get("search_aliases", {}))
             else:
-                self.compose(candidate_compose, "rm", "-s", "-f", capture=False, check=False)
+                self.compose(candidate_compose, "rm", "-s", "-f", "nginx", *WRITER_SERVICES, capture=False)
             return True
         except Exception as error:
             log(f"ERROR: runtime recovery failed: {error}")
@@ -391,8 +391,12 @@ class ActivationOperations(CandidateOperations):
         with self.locked():
             active = require_json(self.layout.active)
             self.require_schema_untouched_by_candidate()
+            compose_file = self.active_compose()
+            if active.get("search_aliases"):
+                self.compose(compose_file, "up", "-d", "--wait", *DEPENDENCY_SERVICES, capture=False)
+                self.set_alias_targets(compose_file, active["search_aliases"])
             self.writers_resumed()
-            self.compose(self.active_compose(), "up", "-d", "--no-build", "--wait", capture=False)
+            self.compose(compose_file, "up", "-d", "--no-build", "--wait", capture=False)
             return {"phase": "start", "ok": True, "release_id": active["release_id"]}
 
     def stop(self) -> dict[str, Any]:
