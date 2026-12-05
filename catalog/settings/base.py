@@ -72,9 +72,6 @@ DATABASES = {
     }
 }
 
-# Deliberate choice: citation's CitationConfig already opts its models into
-# BigAutoField, and catalog.core defines no models, so this system default
-# does not require any new migrations.
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 CACHES = {
     "default": {

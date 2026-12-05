@@ -1,3 +1,4 @@
+from io import StringIO
 from unittest import mock
 
 from citation.models import (
@@ -9,13 +10,15 @@ from citation.models import (
     PublicationAuthors,
 )
 from citation.serializers import PublicationSerializer
-from elasticsearch import NotFoundError
+from django.core.management import CommandError, call_command
 from elasticsearch.helpers import BulkIndexError
 
+from catalog.core.models import PendingSearchUpdate
 from catalog.core.search_indexes import (
     _curator_contributor_data,
     refresh_search_documents,
 )
+from catalog.core.search_sync import refresh_changed_publications
 
 from .common import BaseTest
 
@@ -44,12 +47,7 @@ class SearchSyncTest(BaseTest):
 
     def sync(self, bulk_result=(4, [])):
         """Runs a refresh for the fixture publication with bulk mocked; returns the bulk mock."""
-        client = mock.MagicMock()
-        client.indices.get_alias.return_value = {"generation-1": {}}
-        with (
-            mock.patch("catalog.core.search_indexes.get_es_client", return_value=client),
-            mock.patch("catalog.core.search_indexes.bulk", return_value=bulk_result) as bulk,
-        ):
+        with mock.patch("catalog.core.search_indexes.bulk", return_value=bulk_result) as bulk:
             refresh_search_documents(publication_ids=(self.publication.pk,))
         return bulk
 
@@ -81,17 +79,10 @@ class SearchSyncTest(BaseTest):
     def test_a_missing_alias_is_never_written_through(self):
         # indexing through a missing alias would auto-create a concrete index of that
         # name, after which rebuild_es_index can never add the alias again.
-        client = mock.MagicMock()
-        client.indices.get_alias.side_effect = NotFoundError("no such alias", meta=None, body=None)
-        with (
-            mock.patch("catalog.core.search_indexes.get_es_client", return_value=client),
-            mock.patch("catalog.core.search_indexes.bulk") as bulk,
-            self.assertLogs("catalog.core.search_indexes", "WARNING") as logs,
-        ):
-            refresh_search_documents(publication_ids=(self.publication.pk,))
-
-        bulk.assert_not_called()
-        self.assertTrue(any("run rebuild_es_index" in line for line in logs.output))
+        errors = [{"delete": {"status": 404, "error": {"type": "index_not_found_exception"}}}]
+        with self.assertRaises(BulkIndexError):
+            self.sync(bulk_result=(0, errors))
+        self.assertTrue(self.sync().call_args.kwargs["require_alias"])
 
     def test_unreviewed_publication_is_removed_from_public_alias(self):
         self.publication.status = Publication.Status.UNREVIEWED
@@ -126,6 +117,37 @@ class SearchSyncTest(BaseTest):
 
         saved.refresh_from_db()
         self.assertEqual(saved.title, "Saved while search is unavailable")
+
+        self.assertTrue(
+            PendingSearchUpdate.objects.filter(object_id=saved.pk, model_label="citation.Publication").exists()
+        )
+        # Replay reads the current visibility, even if the original event was a title edit.
+        Publication.objects.filter(pk=saved.pk).update(status=Publication.Status.UNREVIEWED)
+        with mock.patch("catalog.core.search_indexes.bulk", return_value=(4, [])) as bulk:
+            call_command("retry_search_updates")
+        self.assertIn({"_op_type": "delete", "_index": "publication", "_id": saved.pk}, self.actions(bulk))
+        self.assertFalse(PendingSearchUpdate.objects.exists())
+
+    def test_retries_coalesce_related_updates_and_isolate_document_errors(self):
+        with mock.patch("catalog.core.search_sync.refresh_search_documents", side_effect=RuntimeError("offline")):
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    refresh_changed_publications(
+                        sender=Container, publication_ids=[self.publication.pk], related_ids=[self.container.pk]
+                    )
+        self.assertEqual(PendingSearchUpdate.objects.count(), 2)
+
+        def fail_container(publication_ids=(), **kwargs):
+            if kwargs.get("sender") is Container:
+                raise BulkIndexError("invalid container", [])
+
+        with (
+            mock.patch("catalog.core.search_sync.refresh_search_documents", side_effect=fail_container),
+            self.assertRaisesMessage(CommandError, "1 search updates still pending"),
+        ):
+            call_command("retry_search_updates", stderr=StringIO())
+        pending = PendingSearchUpdate.objects.get()
+        self.assertEqual((pending.model_label, pending.object_id), ("citation.Container", self.container.pk))
 
     def test_curator_contributions_are_aggregated_for_all_publications(self):
         other_user = self.create_user(

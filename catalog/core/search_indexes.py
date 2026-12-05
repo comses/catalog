@@ -973,25 +973,6 @@ def validate_search_indices():
     return actual_counts
 
 
-def _alias_checker(client):
-    """Whether an alias exists, asked once per alias per pass: writing through a missing alias would create a
-    concrete index of that name and block every later rebuild."""
-    known = {}
-
-    def exists(alias, publication_id):
-        if alias not in known:
-            known[alias] = _alias_target(client, alias) is not None
-            if not known[alias]:
-                logger.warning(
-                    "search alias %s does not exist; run rebuild_es_index before indexing publication %s",
-                    alias,
-                    publication_id,
-                )
-        return known[alias]
-
-    return exists
-
-
 def _index_action(doc_class, instance):
     source = doc_class.from_instance(instance)["_source"]
     return {"_op_type": "index", "_index": doc_class._index._name, "_id": instance.pk, "_source": source}
@@ -1006,8 +987,8 @@ def _apply_search_actions(client, actions):
     actions = list(actions)
     if not actions:
         return
-    _, errors = bulk(client, actions, refresh="wait_for", raise_on_error=False, stats_only=False)
-    failures = [error for error in errors if not ("delete" in error and error["delete"].get("status") == 404)]
+    _, errors = bulk(client, actions, refresh="wait_for", require_alias=True, raise_on_error=False, stats_only=False)
+    failures = [error for error in errors if not ("delete" in error and error["delete"].get("result") == "not_found")]
     if failures:
         raise BulkIndexError("{0} search document(s) failed to update".format(len(failures)), failures)
 
@@ -1031,13 +1012,7 @@ def _related_actions(publication):
 
 def refresh_search_documents(publication_ids=(), sender=None, related_ids=()):
     client = get_es_client()
-    alias_exists = _alias_checker(client)
-    actions = (
-        action
-        for action in _search_actions(publication_ids, sender, related_ids)
-        if action["_op_type"] == "delete" or alias_exists(action["_index"], action["_id"])
-    )
-    _apply_search_actions(client, actions)
+    _apply_search_actions(client, _search_actions(publication_ids, sender, related_ids))
 
 
 def _search_actions(publication_ids, sender, related_ids):

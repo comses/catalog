@@ -65,10 +65,11 @@ COPY deploy/mail/ssmtp.conf /etc/ssmtp/ssmtp.conf
 COPY deploy/cron/daily_catalog_tasks /etc/cron.daily/
 COPY deploy/cron/monthly_catalog_tasks /etc/cron.monthly/
 COPY deploy/cron/catalog-backup.crontab /etc/cron.d/catalog-backup
+COPY deploy/cron/catalog-search.crontab /etc/cron.d/catalog-search
 # Gunicorn socket dir (staging/prod also mount a named volume at this path)
 RUN chmod +x /etc/cron.daily/daily_catalog_tasks \
     && chmod +x /etc/cron.monthly/monthly_catalog_tasks \
-    && chmod 0644 /etc/cron.d/catalog-backup \
+    && chmod 0644 /etc/cron.d/catalog-backup /etc/cron.d/catalog-search \
     && mkdir -p /catalog/socket /etc/service/django
 
 COPY . /code

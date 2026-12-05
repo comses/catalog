@@ -585,6 +585,11 @@ A release or rollback recreates the containers and discards their logs; a failed
 
 ### Backups and scheduler
 
+After a publication or autocomplete edit commits, the application queues its object ID in PostgreSQL and attempts to refresh search immediately.
+The scheduler runs `retry_search_updates` every minute to replay outstanding edits from current database records after Elasticsearch recovers.
+Repeated per-document failures are reported in the scheduler logs and remain queued.
+If the application exits between the edit committing and the ID being queued, the next release rebuild reconciles search from PostgreSQL.
+
 The scheduler container runs the nightly backup at 02:00 UTC from `/etc/cron.d/catalog-backup`, the schedule the CoMSES infrastructure declares for this workload, and the application's daily and monthly tasks from `cron.daily` and `cron.monthly`.
 `manage.py backup_database` holds `.backup.lock`, writes a PostgreSQL custom-format dump validated with `pg_restore --list`, its SHA-256 file, a JSON receipt, and the `last-successful-backup` marker into the backups root, and removes dumps older than 30 days.
 Partial dumps are owner-only from creation; completed backups retain operator ownership and group read access.
