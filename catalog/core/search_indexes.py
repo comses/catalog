@@ -249,24 +249,22 @@ def rebuild_document_indices(client, builds):
     moves: if any build or validation fails, no alias is touched and
     only the new generations that were created are deleted. Only once
     all generations validate are the stable aliases swapped onto them
-    in one atomic multi-alias operation; a failed swap likewise leaves
-    the live aliases untouched and cleans up only the new generations.
+    in one atomic multi-alias operation.
     Previous generations are always retained for rollback.
 
     Returns a mapping of alias -> new generation index name.
     """
     built = {}
-    swapped = False
     try:
         for doc_class, documents, expected_count in builds:
             built[doc_class._index._name] = build_document_generation(client, doc_class, documents, expected_count)
-        swap_generation_aliases(client, built)
-        swapped = True
     except BaseException:
-        if not swapped:
-            for index_name in built.values():
-                _delete_index_quietly(client, index_name)
+        for index_name in built.values():
+            _delete_index_quietly(client, index_name)
         raise
+    # After sending the swap, a lost response can mean the new indices are already live.
+    # A subsequent successful rebuild can safely prune any abandoned generations.
+    swap_generation_aliases(client, built)
     return built
 
 

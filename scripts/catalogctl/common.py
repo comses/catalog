@@ -96,7 +96,7 @@ def read_json(path: Path, *, required: bool = False) -> dict[str, Any] | None:
         return None
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise CatalogError(f"invalid JSON state file {path}: {error}") from error
     if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION:
         raise CatalogError(f"unsupported state schema in {path}")

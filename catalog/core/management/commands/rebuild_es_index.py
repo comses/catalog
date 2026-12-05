@@ -11,8 +11,7 @@ class Command(BaseCommand):
     help = (
         "Rebuild all Elasticsearch search indices from PostgreSQL. "
         "Exits nonzero if any generation index fails to "
-        "build, fails validation, or its alias swap fails; on failure "
-        "the live read aliases are left untouched."
+        "build, fails validation, or its alias swap fails."
     )
 
     def handle(self, *args, **options):

@@ -544,17 +544,17 @@ class SwapGenerationAliasesTest(SimpleTestCase):
         self.assertEqual(sorted(deleted), sorted(created))
         self.assertNotIn("swap", [kind for kind, _ in events])
 
-    def test_swap_failure_cleans_new_generations_and_keeps_previous(self):
+    def test_lost_swap_response_retains_potentially_live_generations(self):
         alias_targets = {
             "author": "author-20240101T000000Z",
             "tag": "tag-20240101T000000Z",
             "sponsor": "sponsor-20240101T000000Z",
         }
         client, events = self._logged_client(alias_targets=alias_targets, count_value=1)
-        client.indices.update_aliases.side_effect = BadRequestError("alias already exists", meta=None, body=None)
+        client.indices.update_aliases.side_effect = TimeoutError("lost response")
 
         with mock.patch.object(search_indexes, "bulk", return_value=(1, [])):
-            with self.assertRaises(BadRequestError):
+            with self.assertRaises(TimeoutError):
                 rebuild_document_indices(client, self._builds())
 
         # the swap was attempted once, atomically, for all aliases
@@ -563,12 +563,7 @@ class SwapGenerationAliasesTest(SimpleTestCase):
         self.assertEqual(len(swap_actions), 6)
         self.assertEqual({a["remove"]["alias"] for a in swap_actions if "remove" in a}, set(alias_targets))
 
-        # all new generations cleaned up; previous generations untouched
-        created = [c.kwargs["index"] for c in client.indices.create.call_args_list]
-        deleted = [c.kwargs["index"] for c in client.options.return_value.indices.delete.call_args_list]
-        self.assertEqual(sorted(deleted), sorted(created))
-        for old in alias_targets.values():
-            self.assertNotIn(old, deleted)
+        client.options.return_value.indices.delete.assert_not_called()
 
     def test_successful_rebuild_retains_previous_generation(self):
         alias_targets = {

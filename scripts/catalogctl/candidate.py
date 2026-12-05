@@ -133,12 +133,16 @@ class CandidateOperations(SearchOperations):
                 raise CatalogError("an unfinished transaction journal exists; run make recover")
             active = self.active_state()
             rollback = read_json(self.layout.rollback)
+            existing = read_json(self.layout.candidate)
             if active and active.get("release_id") == candidate_id:
+                if existing and existing["release_id"] != candidate_id:
+                    raise CatalogError(
+                        f"release {candidate_id} is active but candidate {existing['release_id']} is pending"
+                    )
                 log(f"Release {candidate_id} is already active")
                 return {"phase": "prepare", "ok": True, "already_active": True, "release_id": candidate_id}
             if rollback and rollback.get("release_id") == candidate_id:
                 raise CatalogError(f"release {candidate_id} is the rollback release; use make rollback instead")
-            existing = read_json(self.layout.candidate)
             if existing and existing.get("manifest_sha256") == manifest_sha256:
                 self.candidate_state()
                 log(f"Candidate {candidate_id} is already prepared")

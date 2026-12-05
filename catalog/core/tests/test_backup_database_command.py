@@ -192,6 +192,15 @@ class BackupDatabaseCommandTest(TransactionTestCase):
         self.assertEqual(remaining, sorted(["comses_catalog-20260101T000000Z.dump", result["archive"]]))
         self.assertFalse((self.root / "comses_catalog-20200101T000000Z.dump.json").exists())
 
+    def test_prune_ignores_mismatched_or_invalid_receipts(self):
+        archive = "retained.dump"
+        (self.root / archive).touch()
+        receipt = {"schema_version": backups.SCHEMA_VERSION, "archive": archive, "created_at": "2020-01-01T00:00:00Z"}
+        (self.root / "different.dump.json").write_text(json.dumps(receipt))
+        (self.root / "broken.dump.json").write_text(json.dumps(dict(receipt, archive="broken.dump", created_at=None)))
+        self.assertEqual(backups.prune(self.root, backups.utc_now(), keep="latest.dump"), [])
+        self.assertTrue((self.root / archive).exists())
+
     def test_a_failed_verification_leaves_no_dump_marker_or_partial_file(self):
         with self.assertLogs(COMMAND_LOGGER, "ERROR"), self.assertRaisesRegex(CommandError, "pg_restore failed"):
             self.run_command(failing=("pg_restore",))

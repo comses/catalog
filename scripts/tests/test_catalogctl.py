@@ -602,6 +602,15 @@ class ControllerTestCase(unittest.TestCase):
         pull.assert_not_called()
         self.assertFalse(self.layout.candidate.exists())
 
+    def test_prepare_refuses_active_manifest_with_another_pending_candidate(self):
+        self.provision()
+        self.write_active(release_id=RELEASE_ID)
+        self.write_candidate(release_id="pending-release")
+        manifest, _ = self.write_manifest()
+        with self.prepare_environment(), self.assertRaisesRegex(catalogctl.CatalogError, "pending-release"):
+            self.controller.prepare(manifest)
+        self.assertEqual(self.controller.candidate_state()["release_id"], "pending-release")
+
     def test_prepare_refuses_the_rollback_release(self) -> None:
         self.provision()
         self.write_active()
@@ -890,6 +899,22 @@ class ControllerTestCase(unittest.TestCase):
             self.assertRaisesRegex(catalogctl.CatalogError, "printed no JSON result"),
         ):
             self.controller.backup()
+
+    def test_status_and_migration_ignore_invalid_newer_receipts(self):
+        self.provision()
+        active = self.write_active()
+        good = self.write_backup(active)
+        for name, change in (
+            ("z1.dump", {"archive": good["archive"]}),
+            ("z2.dump", {"created_at": None}),
+            ("z3.dump", {"created_at": "2026-01-01"}),
+            ("z4.dump", {"sha256": None}),
+        ):
+            catalogctl.atomic_json(self.layout.backups / f"{name}.json", {**good, "archive": name, **change})
+        (self.layout.backups / "z6.dump.json").write_bytes(bytes([255]))
+        (self.layout.backups / "z5.dump.json").symlink_to(self.layout.backups / (good["archive"] + ".json"))
+        self.assertTrue(self.controller.backup_status()["ok"])
+        self.assertEqual(self.controller.latest_valid_backup(active), good)
 
     def test_backup_status_verifies_and_ages_the_latest_backup(self) -> None:
         self.provision()
@@ -2118,6 +2143,8 @@ class ControllerTestCase(unittest.TestCase):
         # The receipt and the swap's database names are on disk before the renames, so a restore
         # that swapped the databases but never recorded success is recognised and finished.
         self.provision()
+        dump = Path(self.temporary.name) / "catalog.sql"
+        dump.write_text("SELECT 1;\n", encoding="utf-8")
         receipt_path = self.layout.receipts / "restores" / f"restore-{RELEASE_ID}.json"
         counts = {"citation_publication": 5, "primary_publication": 2}
         catalogctl.atomic_json(
@@ -2128,17 +2155,15 @@ class ControllerTestCase(unittest.TestCase):
                 "database": "comses_catalog",
                 "retained_database": "comses_catalog_before_x",
                 "counts": counts,
-                "sha256": "e" * 64,
+                "sha256": catalogctl.sha256_file(dump),
             },
         )
         self.write_candidate(
             restore_status="pending",
             restore_receipt=str(receipt_path),
             restore_retained_database="comses_catalog_before_x",
-            restore_sha256="e" * 64,
+            restore_sha256=catalogctl.sha256_file(dump),
         )
-        dump = Path(self.temporary.name) / "catalog.sql"
-        dump.write_text("SELECT 1;\n", encoding="utf-8")
         with (
             mock.patch.object(self.controller, "compose"),
             mock.patch.object(self.controller, "db_identity", return_value=("catalog", "comses_catalog")),
@@ -2154,6 +2179,8 @@ class ControllerTestCase(unittest.TestCase):
 
     def restore_reconcile_fixture(self, **candidate: object) -> tuple[Path, dict[str, int]]:
         self.provision()
+        dump = Path(self.temporary.name) / "catalog.sql"
+        dump.write_text("SELECT 1;\n", encoding="utf-8")
         counts = {"citation_publication": 5, "primary_publication": 2}
         receipt_path = self.layout.receipts / "restores" / f"restore-{RELEASE_ID}.json"
         catalogctl.atomic_json(
@@ -2164,20 +2191,53 @@ class ControllerTestCase(unittest.TestCase):
                 "database": "comses_catalog",
                 "retained_database": "comses_catalog_before_x",
                 "counts": counts,
-                "sha256": "e" * 64,
+                "sha256": catalogctl.sha256_file(dump),
             },
         )
         self.write_candidate(
             restore_status="pending",
             restore_receipt=str(receipt_path),
-            restore_sha256="e" * 64,
+            restore_sha256=catalogctl.sha256_file(dump),
             restore_temporary_database="comses_catalog_restore_x",
             restore_retained_database="comses_catalog_before_x",
             **candidate,
         )
-        dump = Path(self.temporary.name) / "catalog.sql"
-        dump.write_text("SELECT 1;\n", encoding="utf-8")
         return dump, counts
+
+    def test_retry_rejects_a_different_restore_artifact_before_reconciliation(self):
+        dump, _ = self.restore_reconcile_fixture()
+        dump.write_text("SELECT 2;\n")
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "db_identity", return_value=("catalog", "comses_catalog")),
+            mock.patch.object(self.controller, "reconcile_interrupted_restore") as reconcile,
+            self.assertRaisesRegex(catalogctl.CatalogError, "same dump"),
+        ):
+            self.controller.restore(dump, "comses_catalog")
+        reconcile.assert_not_called()
+
+    def test_invalid_restore_receipt_leaves_interrupted_swap_untouched(self):
+        dump, counts = self.restore_reconcile_fixture()
+        candidate = self.controller.candidate_state()
+        path = Path(candidate["restore_receipt"])
+        good = catalogctl.require_json(path)
+        for change in ({"counts": {}}, {"sha256": "0" * 64}, {"database": "other"}, None):
+            if change is None:
+                path.unlink()
+            else:
+                catalogctl.atomic_json(path, {**good, **change})
+            with (
+                self.subTest(change=change),
+                mock.patch.object(self.controller, "compose"),
+                mock.patch.object(self.controller, "db_identity", return_value=("catalog", "comses_catalog")),
+                mock.patch.object(self.controller, "database_exists", side_effect=[False, True, True]),
+                mock.patch.object(self.controller, "database_counts", return_value=counts) as count,
+                mock.patch.object(self.controller, "psql") as sql,
+                self.assertRaisesRegex(catalogctl.CatalogError, "restore receipt"),
+            ):
+                self.controller.restore(dump, "comses_catalog")
+            self.assertEqual(count.call_args.args[-1], candidate["restore_temporary_database"])
+            sql.assert_not_called()
 
     def test_restore_finishes_a_swap_interrupted_between_its_two_renames(self) -> None:
         dump, counts = self.restore_reconcile_fixture()

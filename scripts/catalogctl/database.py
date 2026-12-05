@@ -105,7 +105,7 @@ class DatabaseOperations(HostOperations):
         raise CatalogError("DUMP must end in .dump, .sql, or .sql.xz")
 
     @staticmethod
-    def verify_dump_checksum(path: Path) -> None:
+    def verify_dump_checksum(path: Path, digest: str) -> None:
         checksum_path = Path(f"{path}.sha256")
         if not checksum_path.exists():
             return
@@ -115,7 +115,7 @@ class DatabaseOperations(HostOperations):
         recorded_name = fields[1].lstrip("*")
         if recorded_name != path.name:
             raise CatalogError(f"checksum file names another artifact: {recorded_name}")
-        if sha256_file(path) != fields[0]:
+        if digest != fields[0]:
             raise CatalogError(f"dump checksum does not match: {path}")
 
     @staticmethod
@@ -143,7 +143,8 @@ class DatabaseOperations(HostOperations):
         dump = dump.expanduser().resolve()
         if not dump.is_file() or dump.stat().st_size == 0:
             raise CatalogError(f"dump is missing or empty: {dump}")
-        self.verify_dump_checksum(dump)
+        digest = sha256_file(dump)
+        self.verify_dump_checksum(dump, digest)
         kind = self.dump_kind(dump)
         if kind != "custom":
             self.validate_plain_dump(dump, kind)
@@ -158,6 +159,8 @@ class DatabaseOperations(HostOperations):
             user, database = self.db_identity(compose_file)
             if confirm != database:
                 raise CatalogError(f"set CONFIRM={database} to authorize the database swap")
+            if candidate.get("restore_receipt") and candidate.get("restore_sha256") != digest:
+                raise CatalogError("retry requires the same dump as the recorded restore receipt")
             finished = self.reconcile_interrupted_restore(candidate, compose_file, user, database)
             if finished:
                 return finished
@@ -173,7 +176,7 @@ class DatabaseOperations(HostOperations):
                 restore_status="in_progress",
                 restore_started_at=utc_now(),
                 restore_artifact=str(dump),
-                restore_sha256=sha256_file(dump),
+                restore_sha256=digest,
             )
             suffix = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{os.getpid()}"
             temporary_database = validate_identifier(f"{database}_restore_{suffix}")
@@ -311,6 +314,8 @@ class DatabaseOperations(HostOperations):
         retained_database: str,
         counts: dict[str, int],
     ) -> Path:
+        if sha256_file(dump) != candidate["restore_sha256"]:
+            raise CatalogError("dump changed during restore")
         receipt = {
             "schema_version": SCHEMA_VERSION,
             "kind": "restore",
@@ -318,7 +323,7 @@ class DatabaseOperations(HostOperations):
             "created_at": utc_now(),
             "artifact": str(dump),
             "bytes": dump.stat().st_size,
-            "sha256": sha256_file(dump),
+            "sha256": candidate["restore_sha256"],
             "database": database,
             "retained_database": retained_database,
             "counts": counts,
@@ -350,42 +355,36 @@ class DatabaseOperations(HostOperations):
         target_exists = self.database_exists(compose_file, user, database)
         temporary_exists = bool(temporary) and self.database_exists(compose_file, user, temporary)
         retained_exists = bool(retained) and self.database_exists(compose_file, user, retained)
-        if retained_exists and not target_exists and temporary_exists:
-            self.psql(compose_file, user, "postgres", f'ALTER DATABASE "{temporary}" RENAME TO "{database}";')
-            log(f"Finished the interrupted database swap: {temporary} is now {database}")
-            target_exists, temporary_exists = True, False
-        if retained_exists and target_exists:
-            counts = self.database_counts(compose_file, user, database)
-            finished = self.finish_interrupted_restore(candidate, compose_file, user, counts)
-            if finished:
-                return finished
+        if retained_exists and (target_exists or temporary_exists):
+            restored = database if target_exists else temporary
+            counts = self.database_counts(compose_file, user, restored)
+            receipt_path = candidate.get("restore_receipt")
+            receipt = read_json(Path(receipt_path)) if receipt_path else None
+            if not receipt or receipt.get("sha256") != candidate.get("restore_sha256"):
+                raise CatalogError("restore receipt is missing or has a different digest")
+            if (receipt.get("database"), receipt.get("retained_database"), receipt.get("counts")) != (
+                database,
+                retained,
+                counts,
+            ):
+                raise CatalogError("restore receipt does not match the restored database")
+            if not target_exists:
+                self.psql(compose_file, user, "postgres", f'ALTER DATABASE "{temporary}" RENAME TO "{database}";')
+            self.update_candidate(candidate, restore_status="succeeded")
+            log(f"Recorded the completed restore of {database}")
+            return {
+                "phase": "restore",
+                "ok": True,
+                "already": True,
+                "database": database,
+                "retained_database": retained,
+                "counts": counts,
+                "sha256": receipt["sha256"],
+                "receipt": receipt_path,
+            }
         if temporary_exists and not retained_exists:
             self.terminate_connections(compose_file, user, temporary)
             self.psql(compose_file, user, "postgres", f'DROP DATABASE IF EXISTS "{temporary}";')
             log(f"Dropped the unfinished restore database {temporary}")
             self.update_candidate(candidate, restore_temporary_database=None, restore_retained_database=None)
         return None
-
-    def finish_interrupted_restore(
-        self, candidate: dict[str, Any], compose_file: Path, user: str, counts: dict[str, int]
-    ) -> dict[str, Any] | None:
-        """A restore whose database swap happened but whose success was never recorded is recognised and finished."""
-        receipt_path = candidate.get("restore_receipt")
-        retained = candidate.get("restore_retained_database")
-        receipt = read_json(Path(receipt_path)) if receipt_path else None
-        if not receipt or not retained or receipt.get("counts") != counts:
-            return None
-        if not self.database_exists(compose_file, user, retained):
-            return None
-        self.update_candidate(candidate, restore_status="succeeded")
-        log(f"Restore had completed before its record was written; recorded now ({receipt['database']})")
-        return {
-            "phase": "restore",
-            "ok": True,
-            "already": True,
-            "database": receipt["database"],
-            "retained_database": retained,
-            "counts": counts,
-            "sha256": receipt["sha256"],
-            "receipt": str(receipt_path),
-        }

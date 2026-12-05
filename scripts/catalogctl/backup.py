@@ -17,7 +17,6 @@ from .common import (
     fsync_directory,
     log,
     parse_utc,
-    read_json,
     require_json,
     sha256_file,
 )
@@ -54,16 +53,33 @@ class BackupOperations(DatabaseOperations):
         receipts = []
         for path in sorted(self.layout.backups.glob("*.dump.json"), reverse=True):
             try:
-                receipt = read_json(path)
+                receipts.append(self.backup_receipt(path.name.removesuffix(".json")))
             except CatalogError as error:
                 log(f"WARNING: ignoring {path}: {error}")
-                continue
-            if receipt:
-                receipts.append(receipt)
         return receipts
 
     def backup_receipt(self, archive: str) -> dict[str, Any]:
-        return require_json(self.layout.backups / f"{archive}.json")
+        if not isinstance(archive, str) or not re.fullmatch(r"[^/\\]+\.dump", archive):
+            raise CatalogError("invalid backup archive name")
+        artifact = self.layout.backups / archive
+        path = artifact.with_suffix(".dump.json")
+        if path.is_symlink() or not path.is_file() or artifact.is_symlink():
+            raise CatalogError("unsafe or missing backup receipt or symlinked dump")
+        receipt = require_json(path)
+        digest = receipt.get("sha256")
+        if (
+            receipt.get("archive") != archive
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise CatalogError("invalid backup archive or digest in receipt")
+        try:
+            created = parse_utc(receipt["created_at"])
+        except (KeyError, AttributeError, TypeError, ValueError) as error:
+            raise CatalogError("invalid backup receipt timestamp") from error
+        if created.tzinfo is None:
+            raise CatalogError("backup receipt timestamp lacks a time zone")
+        return receipt
 
     @staticmethod
     def receipt_matches(receipt: dict[str, Any], release: dict[str, Any]) -> bool:

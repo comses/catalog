@@ -174,12 +174,23 @@ def write_dump(destination, db, snapshot):
 def read_receipts(root):
     receipts = []
     for path in sorted(root.glob("*.dump.json"), reverse=True):
+        if path.is_symlink() or not path.is_file():
+            continue
+        archive = path.name.removesuffix(".json")
         try:
             receipt = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(receipt, dict) and receipt.get("schema_version") == SCHEMA_VERSION:
-            receipts.append(receipt)
+        if not isinstance(receipt, dict) or receipt.get("schema_version") != SCHEMA_VERSION:
+            continue
+        if receipt.get("archive") != archive:
+            continue
+        try:
+            created = datetime.fromisoformat(receipt["created_at"].replace("Z", "+00:00"))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        if created.tzinfo is not None:
+            receipts.append((archive, created))
     return receipts
 
 
@@ -187,9 +198,8 @@ def prune(root, now, keep):
     """Removes dumps older than the retention period, never the one just written."""
     cutoff = now - RETENTION
     pruned = []
-    for receipt in read_receipts(root):
-        archive = receipt["archive"]
-        if archive == keep or datetime.fromisoformat(receipt["created_at"].replace("Z", "+00:00")) >= cutoff:
+    for archive, created in read_receipts(root):
+        if archive == keep or created >= cutoff:
             continue
         for suffix in ("", ".sha256", ".json"):
             (root / (archive + suffix)).unlink(missing_ok=True)
