@@ -4,11 +4,7 @@
 {% block content %}
     <div class="container">
         <div class="row">
-            <div class="col-lg-3 pt-2 pr-3">
-                <a class="btn btn-block btn-lg btn-light" href="{% url 'core:suggest-a-publication' %}">Suggest
-                    publication</a>
-            </div>
-            <div class="col-lg-9 pt-2">
+            <div class="col-lg-9 offset-lg-3 pt-2">
                 <form>
                     {% with form.visible_fields|first as field %}
                         <div class="form-group">
@@ -60,9 +56,6 @@
                         <div>Results ({{ total_hits }})</div>
                     </div>
                     <div class="align-self-start">
-                        <a class="btn btn-secondary" href="{{ suggested_merge_url }}" role="button">
-                            Note duplicates
-                        </a>
                         <a class="btn btn-secondary" href="{{ visualization_url }}" role="button">
                             <span class="fas fa-list-ol"></span> Visualize
                         </a>
@@ -124,7 +117,7 @@
                                     <div class="col-md-6">
                                         <small class="float-md-right"><b>Documentation:</b>
                                             {% for documentation in publication.model_documentation %}
-                                                <span class="badge badge-info">{{ documentation }}</span>
+                                                <span class="badge badge-info">{{ documentation.name }}</span>
                                                 {% empty %}
                                                 Unknown
                                             {% endfor %}

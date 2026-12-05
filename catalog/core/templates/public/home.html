@@ -1,9 +1,9 @@
 {% extends 'public/base.html' %}
 
-{% load explanation_tile release_version from tags %}
+{% load explanation_tile release_version plotly_js_url from tags %}
 
 {% block head %}
-    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <script src="{% plotly_js_url %}"></script>
 {% endblock %}
 
 {% block breadcrumb %}
@@ -49,16 +49,8 @@
                             sponsorship, programming platform, documentation) has been added where available.
                         </p>
                         <p>
-                            The database was created using keywords on agent-based and individual-based modeling and
-                            likely to be incomplete. If you have suggestions for additional publications recommend them
-                            <a href="{% url 'core:suggest-a-publication' %}">here</a>. We included meta-data for the
-                            publications and if you find any mistakes, please
-                            <a href="{% url 'core:contact_us' %}">contact us</a>.
-                        </p>
-                        <p>
-                            You are invited to explore the database, submit suggestions for publications that you find
-                            missing, mistakes you find in the metadata, or explore the landscape of publications via the
-                            visualization feature.
+                            The database was created using keywords on agent-based and individual-based modeling.
+                            Its coverage is incomplete. Explore the reviewed records through search and visualization.
                         </p>
                     </div>
                 </div>
@@ -66,13 +58,6 @@
         </section>
         <section class="album">
             <div class="container">
-                <div class="row justify-content-md-center">
-                    <div class="col-md-8 pt-4 text-center">
-                        With this catalog you can explore the world of agent-based and individual-based models and find
-                        models of your interest. If you have suggestions for additional publications, you can propose
-                        them <a href="{% url 'core:suggest-a-publication' %}">here</a>.
-                    </div>
-                </div>
                 <div class="row justify-content-md-center">
                     <div class="col-md-10 bg-white px-0" id="{{ plot.id }}">
                         <div style="height: 450px">
@@ -132,7 +117,6 @@
             </div>
         </section>
     </main>
-    {% include "includes/footer.html" %}
     <script>
         fetch('', {
             headers: {

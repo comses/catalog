@@ -17,29 +17,22 @@ dependencies = [
   # Local path dependency on the citation submodule (pinned via gitlink),
   # declared as editable in [tool.uv.sources] below.
   "citation",
-  # Django is pinned to the same constraint citation declares (Django~=5.2.17)
-  # so both projects resolve to a single compatible 5.2.x release.
-  "Django~=5.2.17",
+  # Stay on the Django 5.2 LTS series shared with Citation.
+  "Django~=5.2.20",
   "django-bootstrap3~=26.2",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "django-extensions~=4.1",
-  "django-haystack~=3.4.0",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "django-model-utils~=5.0.0",
-  # Shared with citation - constraint follows citation/pyproject.toml exactly.
-  "djangorestframework~=3.18.0",
+  "djangorestframework~=3.18.3",
   # Replaces abandoned django-cas-client.
   "django-cas-ng~=5.1.1",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   # (Replaces incompatible pin psycopg2-binary==2.8.3: no Python 3.12 wheels.)
   "psycopg2-binary~=2.9.12",
-  "pysolr~=3.11.0",
   # Replaces abandoned raven (legacy Sentry SDK).
   "sentry-sdk",
-  # Elasticsearch 8 client pair. NOTE: runtime service/code migration from
-  # the legacy ES6 backend is still pending - the catalog search code and the
-  # deployed Elasticsearch service must be updated before these clients work
-  # against production.
+  # Elasticsearch 8 client pair used by the catalog search indexes and service.
   "elasticsearch>=8,<9",
   "elasticsearch_dsl>=8,<9",
   "django-redis",
@@ -60,7 +53,7 @@ dependencies = [
   # the transitive Django floor.
   "sqlparse>=0.5.0",
   # Production WSGI runtime (replaces the legacy uWSGI runtime).
-  "gunicorn==26.2.0",
+  "gunicorn==27.0.1",
 ]
 
 [dependency-groups]
@@ -71,6 +64,7 @@ dev = [
   "ipython",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "invoke~=3.0.3",
+  "ruff==0.17.6",
 ]
 
 [tool.uv.sources]
@@ -78,3 +72,16 @@ citation = { path = "citation", editable = true }
 
 [tool.setuptools.packages.find]
 include = ["catalog*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["citation", "**/migrations/**"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Django settings inherit the complete settings namespace from base.py.
+"catalog/settings/{dev,prod}.py" = ["F403", "F405"]

@@ -275,6 +275,8 @@
 
 {% block javascript %}
     {% include "includes/note_form.html" %}
+    {{ model_documentation_categories|json_script:"model-documentation-categories" }}
+    {{ model_documentation_list|json_script:"model-documentation-list" }}
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.11/lodash.core.min.js"></script>
     <script src='//cdnjs.cloudflare.com/ajax/libs/jquery.matchHeight/0.7.0/jquery.matchHeight-min.js'></script>
@@ -306,7 +308,9 @@
                     self.selectedModelDocumentations([]);
                     return true;
                 };
-                self.modelDocumentationCategories = ko.observableArray({{model_documentation_categories_json|safe}});
+                self.modelDocumentationCategories = ko.observableArray(
+                    JSON.parse(document.getElementById("model-documentation-categories").textContent)
+                );
                 self.modelDocumentationCategoryLists = ko.pureComputed(function () {
                     var list = [];
                     ko.utils.arrayForEach(self.modelDocumentationCategories(), function (mdc) {
@@ -317,7 +321,9 @@
                 self.flaggedCssLabel = ko.pureComputed(function () {
                     return self.flagged() ? "label-danger" : "label-info";
                 });
-                self.modelDocumentationList = ko.observableArray({{model_documentation_list_json|safe}});
+                self.modelDocumentationList = ko.observableArray(
+                    JSON.parse(document.getElementById("model-documentation-list").textContent)
+                );
                 self.selectedTags = ko.observableArray(ko.utils.arrayMap(self.tags(), function (tag) {
                     return tag.name();
                 }));

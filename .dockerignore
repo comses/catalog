@@ -1,12 +1,25 @@
 .dockerignore
+.ruff_cache
 **/*.sql
+**/*.sql.*
+**/*.dump
+**/*.dump.*
+private/
 base.yml
 dev.yml
 prod.yml
 
 docker
 docker-compose.yml
+citation/docker-compose.yml
+citation/docker/config/django/config.ini
 deploy/conf/*.ini
 deploy/conf/bokeh_secret_key
 deploy/conf/postgres_password
 deploy/images/**/*.Dockerfile
+
+.git
+**/.git
+.venv
+htmlcov
+.coverage

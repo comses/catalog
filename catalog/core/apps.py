@@ -1,9 +1,11 @@
 from django.apps import AppConfig
+from django.conf import settings
 
 
 class CoreConfig(AppConfig):
-    name = 'catalog.core'
+    name = "catalog.core"
 
-    # No Elasticsearch wiring at startup: the ES8 client is built lazily
-    # on first use from ``settings.ELASTICSEARCH`` (see
-    # ``catalog.core.search_indexes.get_es_client``).
+    def ready(self):
+        if settings.ARCHIVE_ONLY:
+            return
+        from . import search_sync  # noqa: F401
