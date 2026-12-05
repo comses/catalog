@@ -141,7 +141,7 @@ class ControllerBase:
             "run",
             "--rm",
             "--no-deps",
-            "django",
+            "scheduler",
             "python3",
             "manage.py",
             *arguments,

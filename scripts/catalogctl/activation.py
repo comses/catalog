@@ -155,12 +155,12 @@ class ActivationOperations(CandidateOperations):
             compose_file,
             "exec",
             "-T",
-            "django",
+            "nginx",
             "curl",
             "-fsS",
             "-H",
             f"Host: {domain}",
-            "http://nginx/",
+            "http://127.0.0.1/",
         )
 
     def publish_runtime(self, compose_file: Path) -> None:
@@ -306,6 +306,14 @@ class ActivationOperations(CandidateOperations):
             self.require_schema_untouched_by_candidate()
             active_compose = self.verify_release_artifact(active, "active")
             compose_file = self.verify_release_artifact(rollback, "rollback")
+            self.require_archive_compatible_release(active_compose, compose_file)
+            floor_check = self.runner.run(
+                ["git", "merge-base", "--is-ancestor", "refs/catalog/archive-floor", rollback["bundle_revision"]],
+                cwd=self.root,
+                check=False,
+            )
+            if floor_check.returncode:
+                raise CatalogError("cannot verify rollback revision at or above the pinned archive floor")
             journal = {
                 "operation": "rollback",
                 "operation_id": uuid.uuid4().hex,

@@ -2,7 +2,7 @@
 
 [![Catalog Docker CI](https://github.com/comses/catalog/actions/workflows/docker-build.yml/badge.svg)](https://github.com/comses/catalog/actions/workflows/docker-build.yml)
 
-Catalog provides web tools for annotating and managing publications that reference computational artifacts.
+The deployed Catalog is a read-only archive of reviewed publications that reference computational artifacts. It exposes browsing, search and visualizations. The local development installation also includes the private curation tools.
 It is developed by [CoMSES Net](https://www.comses.net), and uses the [Citation](https://github.com/comses/citation) package as a Git submodule.
 
 ## Community support needed

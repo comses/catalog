@@ -4,8 +4,6 @@ set -e
 /bin/sh /code/deploy/docker/common.sh
 cd /code
 python3 manage.py collectstatic --noinput --clear
-chmod a+x /etc/cron.daily/*
-chmod a+x /etc/cron.monthly/*
 # Block until the release's configured Elasticsearch endpoint is
 # reachable before the application starts.
 ES_HOST="${ELASTICSEARCH_HOST:-elasticsearch}"

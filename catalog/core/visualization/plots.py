@@ -11,11 +11,16 @@ def get_publication_queryset(pks):
     return Publication.api.primary().reviewed().filter(pk__in=pks)
 
 
+def publication_years(publication_df):
+    last_year = publication_df["year_published"].max()
+    return pd.RangeIndex(1990, int(last_year) + 1 if pd.notna(last_year) else 1990)
+
+
 def home_page_plot(publication_df: pd.DataFrame):
     df = (
         publication_df.groupby("year_published")
         .agg({"year_published": ["count"], "has_available_code": ["sum", "mean"]})
-        .reindex(pd.RangeIndex(1990.0, publication_df["year_published"].max() + 1.0), fill_value=0.0)
+        .reindex(publication_years(publication_df), fill_value=0.0)
     )
     year = list(df.index)
     figure = make_subplots(specs=[[{"secondary_y": True}]])
@@ -74,7 +79,7 @@ def code_availability_timeseries_plot(publication_df: pd.DataFrame, publication_
     df = (
         publication_df.groupby("year_published")
         .agg({"year_published": ["count"], "has_available_code": ["sum", "mean"]})
-        .reindex(pd.RangeIndex(1990.0, publication_df["year_published"].max() + 1.0), fill_value=0.0)
+        .reindex(publication_years(publication_df), fill_value=0.0)
     )
     year = list(df.index)
     count_data = [
@@ -103,7 +108,7 @@ def code_availability_timeseries_plot(publication_df: pd.DataFrame, publication_
 
 def archival_timeseries_plot(publication_df: pd.DataFrame, code_archive_urls_df: pd.DataFrame, publication_pks):
     matching_publication_df = publication_df.loc[publication_df.index.intersection(publication_pks)]
-    year_published_index = pd.RangeIndex(1990.0, publication_df["year_published"].max() + 1.0)
+    year_published_index = publication_years(publication_df)
     year_counts = matching_publication_df.groupby("year_published").size().reindex(year_published_index).fillna(0.0)
     df = (
         matching_publication_df.join(code_archive_urls_df)
@@ -145,7 +150,7 @@ def archival_timeseries_plot(publication_df: pd.DataFrame, code_archive_urls_df:
 
 
 def documentation_standards_timeseries_plot(publication_df: pd.DataFrame, publication_pks):
-    year_published_index = pd.RangeIndex(1990.0, publication_df["year_published"].max() + 1.0)
+    year_published_index = publication_years(publication_df)
     matching_publication_df = publication_df.reindex(publication_pks)
     df = (
         matching_publication_df.groupby("year_published")

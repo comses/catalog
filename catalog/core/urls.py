@@ -1,6 +1,8 @@
 from django.urls import include, path
 from django.views.generic import RedirectView, TemplateView
 
+from catalog.archive_urls import archive
+
 from . import views
 
 app_name = "core"
@@ -31,13 +33,10 @@ curator_urls = [
 ]
 
 urlpatterns = [
+    *archive,
     path("curator/", include(curator_urls)),
-    path("visualization/", views.public_visualization_view, name="public-visualization"),
-    path("publications/", views.public_search_view, name="public-search"),
     path("publications/add/", views.suggest_a_publication, name="suggest-a-publication"),
-    path("publications/<int:pk>/", views.PublicationDetailView.as_view(), name="public-publication-detail"),
     path("merges/", views.suggested_merge_list_view, name="public-merge-list"),
     path("merges/create/", views.SuggestedMergeView.as_view(), name="public-merge"),
     path("autocomplete/", views.autocomplete, name="autocomplete"),
-    path("", views.public_home, name="public-home"),
 ]

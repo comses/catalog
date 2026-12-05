@@ -19,7 +19,7 @@ from citation.models import (
 )
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 # ``ObjectApiResponse`` is the exact response object the ES8 sync client
 # returns (``elastic_transport`` re-exported through
@@ -609,6 +609,28 @@ class BulkIndexPublicTest(SimpleTestCase):
 
         def count(self):
             return len(self)
+
+    @override_settings(ARCHIVE_ONLY=True)
+    def test_archive_rebuild_and_validation_use_only_public_documents(self):
+        client = mock.MagicMock()
+        aliases = {
+            "old-private": {"aliases": {"publication_curator": {}, "unmanaged": {}}},
+            "old-author": {"aliases": {"author": {}}},
+        }
+        client.indices.get_alias.side_effect = lambda **kw: {"public-old": {}} if kw else aliases
+        client.count.return_value = ObjectApiResponse({"count": 0}, 200)
+        with (
+            mock.patch.object(search_indexes, "rebuild_client", return_value=client),
+            mock.patch.object(search_indexes, "bulk"),
+            mock.patch.object(search_indexes.Publication.api, "primary", return_value=self.FakeQuerySet()),
+        ):
+            self.assertEqual(set(bulk_index_all()), {"publication"})
+            self.assertEqual(search_indexes.validate_search_indices(), {"publication": 0})
+        actions = client.indices.update_aliases.call_args.kwargs["actions"]
+        self.assertEqual(
+            {a["remove"]["alias"] for a in actions if "remove" in a}, {"author", "publication_curator", "publication"}
+        )
+        client.search.assert_called_once_with(index="publication", size=1, query={"match_all": {}})
 
     def test_rebuilds_all_classes_and_swaps_all_aliases_atomically(self):
         client = mock.MagicMock(name="es_client")

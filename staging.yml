@@ -1,10 +1,18 @@
 services:
+  db:
+    networks: [archive_backend]
+  redis:
+    networks: [archive_backend]
+  elasticsearch:
+    networks: [archive_backend]
   django:
+    networks: [archive_backend]
     image: ${CATALOG_IMAGE:?CATALOG_IMAGE must be an immutable digest}
     environment:
       DOMAIN_NAME: ${CATALOG_DOMAIN:?CATALOG_DOMAIN must be set}
       DJANGO_SETTINGS_MODULE: 'catalog.settings.staging'
-      # Backup receipts record the release they were taken from.
+      CATALOG_SENTRY_PUBLIC_DSN: ${CATALOG_SENTRY_PUBLIC_DSN:-}
+      DB_USER: catalog_archive_reader
       CATALOG_IMAGE: ${CATALOG_IMAGE}
       CATALOG_BUNDLE_REVISION: ${CATALOG_BUNDLE_REVISION:?CATALOG_BUNDLE_REVISION must be set}
     labels:
@@ -12,12 +20,10 @@ services:
       - comses.catalog.bundle-revision=${CATALOG_BUNDLE_REVISION:?CATALOG_BUNDLE_REVISION must be set}
       - comses.catalog.host-id=${CATALOG_ENV:?CATALOG_ENV must be set}
     restart: always
+    secrets:
+      - source: catalog_archive_config
+        target: catalog_django_config
     volumes:
-      - type: bind
-        source: ${CATALOG_BACKUP_DIR:?CATALOG_BACKUP_DIR must be set}
-        target: /shared/backups
-        bind:
-          create_host_path: false
       - static:/catalog/static
       # The Gunicorn unix socket is a filesystem object; nginx (a separate
       # container in the same stack) can only reach it through this shared
@@ -30,6 +36,7 @@ services:
       retries: 12
       start_period: 20s
   scheduler:
+    networks: [archive_backend]
     image: ${CATALOG_IMAGE:?CATALOG_IMAGE must be an immutable digest}
     command: ["/bin/sh", "/code/deploy/docker/scheduler.sh"]
     # cron as PID 1 ignores SIGTERM; an init process lets drain stop it promptly.
@@ -51,7 +58,6 @@ services:
       - comses.catalog.host-id=${CATALOG_ENV:?CATALOG_ENV must be set}
     restart: always
     volumes:
-      - ${CATALOG_SHARED_DIR:?CATALOG_SHARED_DIR must be set}:/shared
       - type: bind
         source: ${CATALOG_BACKUP_DIR:?CATALOG_BACKUP_DIR must be set}
         target: /shared/backups
@@ -59,6 +65,7 @@ services:
           create_host_path: false
     secrets:
       - catalog_django_config
+      - catalog_archive_config
     depends_on:
       db:
         condition: service_healthy
@@ -73,12 +80,13 @@ services:
       retries: 5
       start_period: 10s
   nginx:
+    networks: [archive_edge]
     image: nginx:1.28.3@sha256:146adea4768b83c607d0bdfa4188464e3da6e0a3ad4475db1d1d8f64f27c29cc
     restart: always
     volumes:
       - ${CATALOG_BUNDLE_DIR:?CATALOG_BUNDLE_DIR must be set}/deploy/nginx/catalog-haproxy.conf:/etc/nginx/nginx.conf:ro
-      - gunicornsocket:/catalog/socket
-      - static:/catalog/static
+      - gunicornsocket:/catalog/socket:ro
+      - static:/catalog/static:ro
     command: ["nginx", "-g", "daemon off;"]
     ports:
       - "${CATALOG_HTTP_BIND:-127.0.0.1:80}:80"
@@ -96,3 +104,12 @@ services:
 volumes:
   gunicornsocket:
     driver: local
+
+secrets:
+  catalog_archive_config:
+    file: ${CATALOG_CONFIG_DIR:?CATALOG_CONFIG_DIR must be set}/archive.ini
+
+networks:
+  archive_backend:
+    internal: true
+  archive_edge: {}

@@ -15,3 +15,9 @@ deploy/conf/*.ini
 deploy/conf/bokeh_secret_key
 deploy/conf/postgres_password
 deploy/images/**/*.Dockerfile
+
+.git
+**/.git
+.venv
+htmlcov
+.coverage

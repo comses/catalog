@@ -38,6 +38,7 @@ from citation.serializers import (
 from citation.util import render_sanitized_markdown, send_markdown_email
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth import login as auth_login
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -90,7 +91,8 @@ from .visualization.data_access import visualization_cache
 logger = logging.getLogger(__name__)
 
 
-def export_data(self):
+@staff_member_required
+def export_data(request):
     """A view that streams a large CSV file."""
     publication_data = PublicationCSVExporter()
     response = StreamingHttpResponse(publication_data.stream(), content_type="text/csv")
@@ -843,7 +845,6 @@ def public_search_view(request):
         "current_page": current_page,
         "total_hits": total_hits,
         "visualization_url": visualization_url,
-        "suggested_merge_url": reverse("core:public-merge"),
     }
     context.update(PublicationDoc.get_breadcrumb_data())
     return render(request, "public/search.html", context)

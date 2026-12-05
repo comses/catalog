@@ -37,6 +37,10 @@ class ExportDataViewTest(BaseTest):
             role=models.PublicationAuthors.RoleChoices.AUTHOR,
         )
 
+        self.assertEqual(self.get("core:export_data").status_code, 302)
+        self.user.is_staff = True
+        self.user.save()
+        self.client.force_login(self.user)
         response = self.get("core:export_data")
         content = b"".join(response.streaming_content).decode()
         rows = list(csv.reader(StringIO(content)))

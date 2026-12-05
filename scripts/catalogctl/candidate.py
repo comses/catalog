@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import configparser
 import getpass
 import io
 import json
@@ -30,6 +31,12 @@ from .search import SearchOperations
 
 class CandidateOperations(SearchOperations):
     """A candidate is prepared while the current release serves and locked once it changes the host."""
+
+    @staticmethod
+    def require_archive_compatible_release(active_compose: Path, target_compose: Path) -> None:
+        archive_urls = "catalog/archive_urls.py"
+        if (active_compose.parent / archive_urls).is_file() and not (target_compose.parent / archive_urls).is_file():
+            raise CatalogError("release would reopen the pre-archive site; use an archive-compatible release")
 
     def require_empty_runtime(self) -> None:
         label = f"label=com.docker.compose.project={self.host().project_name}"
@@ -66,7 +73,7 @@ class CandidateOperations(SearchOperations):
         head = self.command_output(["git", "rev-parse", "HEAD"], cwd=self.root)
         if head != revision:
             raise CatalogError(
-                f"checkout HEAD {head} is not the manifest's Catalog commit; run git checkout --detach {revision}"
+                f"checkout HEAD {head} is not the manifest's Catalog commit; use the host archive release selector"
             )
         status = self.command_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=self.root)
         if status:
@@ -169,14 +176,18 @@ class CandidateOperations(SearchOperations):
             release_dir = self.layout.releases / candidate_id
             release_dir.parent.mkdir(parents=True, exist_ok=True)
             bundle_sha256 = self.archive_release(revision, release_dir)
+            self.ensure_archive_config()
             compose_file = release_dir / "docker-compose.yml"
             host = self.host()
+            config = configparser.ConfigParser()
+            config.read(self.layout.secrets / "config.ini")
             environment = os.environ.copy()
             environment.update(
                 COMPOSE_PROJECT_NAME=host.project_name,
                 CATALOG_IMAGE=image,
                 CATALOG_BUNDLE_REVISION=revision,
                 CATALOG_CONFIG_DIR=str(self.layout.secrets),
+                CATALOG_SENTRY_PUBLIC_DSN=config.get("django", "RAVEN_PUBLIC_DSN", fallback=""),
                 CATALOG_SHARED_DIR=str(self.layout.shared),
                 CATALOG_BACKUP_DIR=str(self.layout.backups),
                 CATALOG_BUNDLE_DIR=str(release_dir),
@@ -198,7 +209,8 @@ class CandidateOperations(SearchOperations):
             if support_images != sorted(manifest["support_images"]):
                 raise CatalogError("the rendered support images differ from the release manifest")
             if active:
-                self.verify_release_artifact(active, "active")
+                active_compose = self.verify_release_artifact(active, "active")
+                self.require_archive_compatible_release(active_compose, compose_file)
                 if active.get("support_images") != support_images:
                     raise CatalogError(
                         "support image digests changed: database and search-engine upgrades are separate, "

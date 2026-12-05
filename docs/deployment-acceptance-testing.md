@@ -54,7 +54,7 @@ git clone "https://github.com/${SOURCE_OWNER}/catalog.git" /srv/apps/comses-cata
 sudo install -d -o "$USER" -g "$(id -gn)" -m 2775 /srv/backups/comses_model_catalog
 ```
 
-Confirm that counts match the source, `make validate` passes, staging reports the file email backend, the scheduler discovers its tasks, running `/bin/sh /code/deploy/cron/backup_database` in the scheduler container succeeds, and `make backup-status MAX_AGE=600` reports a verified backup.
+Confirm that counts match the source, `make validate` passes, staging reports the dummy email backend, the scheduler lists the nightly backup in `/etc/cron.d/catalog-backup`, running `/bin/sh /code/deploy/cron/backup_database` in the scheduler container succeeds, and `make backup-status MAX_AGE=600` reports a verified backup.
 
 ## 3. Release, failures, and rollback
 
@@ -73,13 +73,13 @@ Validate each failure path in turn, and restore a clean state before the next on
 | Interrupted activation after runtime verification | interrupt the controller after the journal reaches `runtime-ready` but before finalization completes | `make recover` verifies and finalizes the new release; `validate` passes, the candidate and journal are cleared, and a repeated `recover` reports nothing to recover |
 | Wrong running artifact | start a container from another image, then `make validate` | validation fails and names the service |
 | Idempotent rerun | repeat each changing phase immediately after it succeeds (`prepare`, `drain`, `migrate`, `rebuild`, `activate`), before advancing to the next phase | `ok` with `already: true`, nothing changed; preparing the already-active release instead returns `already_active: true` |
-| Rollback | `make rollback` twice | toggles between the two releases, rebuilding search each time (a few minutes on the hosts); an edit made under the newer release is reflected after the rollback; browser smoke test after each |
+| Rollback | `make rollback` twice | toggles between the two releases, rebuilding search each time (a few minutes on the hosts); a private maintenance correction made before the rebuild is reflected after the rollback; browser smoke test after each |
 
 ## 4. Production cutover rehearsal
 
 Before production is cut over, set staging up like production (the single-host stack at production's commit, restored from a production dump) and run runbook Section 8 against it with the manifest intended for production.
 Run it twice: once through the fallback, which must bring the old stack back serving, and once to acceptance.
-Then reboot the staging VM and confirm that only the new stack starts, Django and the scheduler mount `/srv/backups/comses_model_catalog` directly at `/shared/backups`, and `make validate` passes once the healthchecks settle (nginx answers 502 for a few minutes while Elasticsearch starts).
+Then reboot the staging VM and confirm that only the new stack starts, only the scheduler mounts `/srv/backups/comses_model_catalog` directly at `/shared/backups`, and `make validate` passes once the healthchecks settle (nginx answers 502 for a few minutes while Elasticsearch starts).
 Record the downtime from the write freeze to a passing `make validate`.
 
 Acceptance passes only when automated checks, fork CI behaviour, counts, independent host state, search rebuilds, backups, scheduler discovery, rollback, the cutover rehearsal, and every failure check behave as expected.
@@ -90,7 +90,7 @@ Rehearse the runbook's "Data recovery into an isolated installation" procedure a
 Use a separate empty target, an explicitly selected verified application backup and its compatible release manifest.
 Record the backup receipt counts and representative publication values before restoring.
 Run `prepare`, `restore`, `migrate`, and `rebuild`, and verify that web and scheduler services remain stopped.
-With drill-only web startup approved, check public search, a publication page, and a curator edit reflected in both PostgreSQL and Elasticsearch while the scheduler remains absent.
+With drill-only web startup approved, check public search, a publication page, and denial of the curator, submission, API and admin routes while the scheduler remains absent.
 Preserve the original installation and verify that it was not modified.
 Export the evidence and stop the temporary web services; a drill does not require production activation or an ingress switch.
 A local rehearsal establishes application behavior only: host provisioning, off-host backup delivery and production traffic switching need their own infrastructure rehearsal.

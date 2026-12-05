@@ -60,7 +60,7 @@ class RebuildEsIndexCommandTest(SimpleTestCase):
         with mock.patch(PATCH_TARGET):
             call_command("rebuild_es_index", stdout=out)
         # the success line is written to stdout, not stderr
-        self.assertIn("Public and curator search indices", out.getvalue())
+        self.assertIn("Configured search indices", out.getvalue())
 
 
 class ValidateSearchIndexesCommandTest(SimpleTestCase):

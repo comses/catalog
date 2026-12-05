@@ -23,4 +23,4 @@ class Command(BaseCommand):
             # with a nonzero status.
             logger.exception("failed to rebuild the search indices")
             raise CommandError("failed to rebuild the search indices: {0}".format(exc)) from exc
-        self.stdout.write(self.style.SUCCESS("Public and curator search indices rebuilt successfully."))
+        self.stdout.write(self.style.SUCCESS("Configured search indices rebuilt successfully."))

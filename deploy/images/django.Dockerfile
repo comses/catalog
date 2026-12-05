@@ -16,7 +16,7 @@ LABEL org.opencontainers.image.source="${CATALOG_SOURCE}" \
       org.comses.catalog.build-run="${CATALOG_BUILD_RUN}"
 
 # OS-level operational tooling preserved from the legacy Focal image:
-# mail relay plus git/curl for ops. The PostgreSQL 18 client comes from
+# git/curl for ops. The PostgreSQL 18 client comes from
 # PGDG, the same build the postgres:18 image uses, for the in-container
 # backups. The legacy build toolchain (libpq-dev, libxml2-dev, python3-dev,
 # python3-pip, python3-setuptools) is no longer needed: the locked uv
@@ -28,7 +28,6 @@ RUN apt-get update \
         curl \
         git \
         gnupg \
-        ssmtp \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         | gpg --dearmor -o /usr/share/keyrings/postgresql.gpg \
     && . /etc/os-release \
@@ -59,17 +58,10 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 RUN uv sync --locked --no-dev
 ENV PATH="/opt/venv/bin:$PATH"
 
-COPY deploy/mail/ssmtp.conf /etc/ssmtp/ssmtp.conf
 # Install maintenance jobs for the dedicated scheduler service; the nightly
 # backup runs at the time the infrastructure declares for this workload.
-COPY deploy/cron/daily_catalog_tasks /etc/cron.daily/
-COPY deploy/cron/monthly_catalog_tasks /etc/cron.monthly/
 COPY deploy/cron/catalog-backup.crontab /etc/cron.d/catalog-backup
-COPY deploy/cron/catalog-search.crontab /etc/cron.d/catalog-search
-# Gunicorn socket dir (staging/prod also mount a named volume at this path)
-RUN chmod +x /etc/cron.daily/daily_catalog_tasks \
-    && chmod +x /etc/cron.monthly/monthly_catalog_tasks \
-    && chmod 0644 /etc/cron.d/catalog-backup /etc/cron.d/catalog-search \
+RUN chmod 0644 /etc/cron.d/catalog-backup \
     && mkdir -p /catalog/socket /etc/service/django
 
 COPY . /code

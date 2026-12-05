@@ -1,1 +1,0 @@
-* * * * * root . /run/catalog-scheduler.env && flock -n /run/catalog-search-retry.lock /opt/venv/bin/python3 /code/manage.py retry_search_updates >> /proc/1/fd/1 2>> /proc/1/fd/2

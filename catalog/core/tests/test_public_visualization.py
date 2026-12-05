@@ -79,6 +79,15 @@ class PublicVisualizationTest(BaseTest):
         self.assertEqual(count_traces[0]["y"][list(count_traces[0]["x"]).index(2020)], 1)
         self.assertEqual(charts["archival_timeseries_percent_plot"]["data"]["data"], [])
 
+    def test_matching_undated_publication_renders(self):
+        self.publication.date_published_text = ""
+        self.publication.save()
+        response = self.visualization({}, [self.publication.pk])
+        self.assertContains(response, "Found <b>1</b> matching publications")
+        self.assertEqual(
+            list(response.context["plots"]["code_availability_timeseries_count_plot"]["data"]["data"][0]["x"]), []
+        )
+
     def test_empty_catalog_shows_empty_state(self):
         self.publication.delete()
 

@@ -6,10 +6,10 @@ DEBUG = False
 CSRF_COOKIE_SECURE = True
 SESSION_COOKIE_SECURE = True
 
-EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
-EMAIL_HOST = config.get("email", "EMAIL_HOST", fallback="smtp.sparkpostmail.com")
-EMAIL_PORT = config.get("email", "EMAIL_PORT", fallback="587")
-EMAIL_HOST_USER = config.get("email", "EMAIL_HOST_USER", fallback="SMTP_Injection")
-EMAIL_HOST_PASSWORD = config.get("email", "EMAIL_HOST_PASSWORD", fallback="")
-EMAIL_SUBJECT_PREFIX = config.get("email", "EMAIL_SUBJECT_PREFIX", fallback="[comses.net]")
-EMAIL_USE_TLS = True
+SENTRY_PUBLIC_DSN = os.environ.get("CATALOG_SENTRY_PUBLIC_DSN", SENTRY_PUBLIC_DSN)
+ARCHIVE_ONLY = True
+ROOT_URLCONF = "catalog.archive_urls"
+EMAIL_BACKEND = "django.core.mail.backends.dummy.EmailBackend"
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+MIDDLEWARE = tuple(m for m in MIDDLEWARE if m != "django_cas_ng.middleware.CASMiddleware")
+ALLOWED_HOSTS = [os.environ.get("DOMAIN_NAME", "catalog.comses.net"), "localhost"]

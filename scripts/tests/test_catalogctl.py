@@ -334,13 +334,13 @@ class ControllerTestCase(unittest.TestCase):
         result = self.controller.configure("prod", import_config=old)
 
         config = (self.layout.secrets / "config.ini").read_text(encoding="utf-8")
-        self.assertIn("EMAIL_HOST_PASSWORD = p%%ss", config)
+        self.assertNotIn("[email]", config)
         self.assertIn("RAVEN_PRIVATE_DSN = https://key@sentry.example/1", config)
         self.assertIn("SECRET_KEY = old-secret-key", config)
         self.assertNotIn("old-database-password", config)
         self.assertNotIn("[solr]", config)
         self.assertNotIn("p%%ss", json.dumps(result))
-        self.assertIn("email.EMAIL_HOST_PASSWORD", result["imported"])
+        self.assertNotIn("email.EMAIL_HOST_PASSWORD", result["imported"])
         self.assertNotIn("db.PASSWORD", result["imported"])
         with (
             mock.patch.object(self.controller, "command_output", return_value=""),
@@ -446,14 +446,10 @@ class ControllerTestCase(unittest.TestCase):
         with self.assertRaisesRegex(catalogctl.CatalogError, "database passwords differ"):
             self.controller.host_check()
 
-    def test_production_host_requires_complete_smtp_configuration(self) -> None:
+    def test_production_archive_needs_no_smtp_credentials(self):
         self.provision("prod")
-
-        with self.assertRaisesRegex(
-            catalogctl.CatalogError,
-            "email.EMAIL_HOST_USER, email.EMAIL_HOST_PASSWORD",
-        ):
-            self.controller.host_check()
+        with mock.patch.object(self.controller, "command_output"):
+            self.assertTrue(self.controller.host_check()["ok"])
 
     # Locking
 
@@ -544,6 +540,8 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_prepare_records_the_manifest_and_renders_the_host_project(self) -> None:
         self.provision()
+        config = self.layout.secrets / "config.ini"
+        config.write_text(config.read_text().replace("RAVEN_PUBLIC_DSN=", "RAVEN_PUBLIC_DSN=https://public.example/1"))
         manifest_path, manifest = self.write_manifest()
         with self.prepare_environment() as pull:
             result = self.controller.prepare(manifest_path)
@@ -551,6 +549,7 @@ class ControllerTestCase(unittest.TestCase):
         pull.assert_called_once_with(IMAGE, REVISION, CITATION)
         self.assertEqual(self.render_environment["COMPOSE_PROJECT_NAME"], "comses-catalog")
         self.assertEqual(self.render_environment["CATALOG_BACKUP_DIR"], str(self.layout.backups))
+        self.assertEqual(self.render_environment["CATALOG_SENTRY_PUBLIC_DSN"], "https://public.example/1")
         candidate = catalogctl.require_json(self.layout.candidate)
         self.assertEqual(candidate["manifest"], manifest)
         self.assertEqual(candidate["manifest_sha256"], catalogctl.sha256_file(manifest_path))
@@ -784,7 +783,7 @@ class ControllerTestCase(unittest.TestCase):
     def test_a_checkout_at_another_commit_names_the_fix(self) -> None:
         with (
             mock.patch.object(self.controller, "command_output", return_value="d" * 40),
-            self.assertRaisesRegex(catalogctl.CatalogError, f"git checkout --detach {REVISION}"),
+            self.assertRaisesRegex(catalogctl.CatalogError, "archive release selector"),
         ):
             self.controller.require_clean_revision(REVISION)
 
@@ -1364,6 +1363,20 @@ class ControllerTestCase(unittest.TestCase):
         self.assertEqual(candidate["search_aliases_before"], old_aliases)
         self.assertEqual(candidate["search_aliases_after"], new_aliases)
 
+    def test_archive_rebuild_provisions_web_role_before_indexing(self) -> None:
+        release = Path(self.temporary.name) / "archive-release"
+        command = release / "catalog/core/management/commands/configure_archive_reader.py"
+        command.parent.mkdir(parents=True)
+        command.touch()
+        compose = release / "docker-compose.yml"
+        with (
+            mock.patch.object(self.controller, "restore_active_aliases"),
+            mock.patch.object(self.controller, "alias_targets", return_value={"publication": "public-new"}),
+            mock.patch.object(self.controller, "manage") as manage,
+        ):
+            self.controller.rebuild_search(compose)
+        self.assertEqual(manage.call_args_list[0], mock.call(compose, "configure_archive_reader"))
+
     def test_alias_snapshot_includes_model_documentation(self) -> None:
         response = {
             "model_documentation-20260920t120000z": {"aliases": {"model_documentation": {}}},
@@ -1633,7 +1646,7 @@ class ControllerTestCase(unittest.TestCase):
         calls = [call.args[1:] for call in compose.call_args_list]
         self.assertEqual(
             calls,
-            [("exec", "-T", "django", "curl", "-fsS", "-H", "Host: staging-catalog.comses.net", "http://nginx/")],
+            [("exec", "-T", "nginx", "curl", "-fsS", "-H", "Host: staging-catalog.comses.net", "http://127.0.0.1/")],
         )
 
     def test_failed_activation_after_migrations_keeps_the_site_down(self) -> None:
@@ -1929,14 +1942,54 @@ class ControllerTestCase(unittest.TestCase):
 
     def rollback_fixture(self, **candidate: object) -> tuple[dict[str, Any], dict[str, Any]]:
         self.provision()
+        repo = Path(self.temporary.name) / "checkout"
+        repo.mkdir(exist_ok=True)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git("init", "-q")
+        git("config", "user.name", "test")
+        git("config", "user.email", "test@example.invalid")
+        git("commit", "--allow-empty", "-qm", "archive floor")
+        floor = git("rev-parse", "HEAD")
+        git("update-ref", "refs/catalog/archive-floor", floor)
+        git("commit", "--allow-empty", "-qm", "active")
+        self.controller.root = repo
         rollback = self.write_active(
-            "a", release_id="release-a", search_aliases={"publication": "publication-20261027t120000000000z"}
+            "a",
+            release_id="release-a",
+            bundle_revision=floor,
+            search_aliases={"publication": "publication-20261027t120000000000z"},
         )
-        active = self.write_active("b")
+        active = self.write_active("b", bundle_revision=git("rev-parse", "HEAD"))
         catalogctl.atomic_json(self.layout.rollback, rollback)
         if candidate:
             self.write_candidate(**candidate)
         return active, rollback
+
+    def test_rollback_below_floor_leaves_both_archive_releases_untouched(self):
+        active, rollback = self.rollback_fixture()
+        for state, record in ((self.layout.active, active), (self.layout.rollback, rollback)):
+            bundle = Path(record["release_dir"])
+            (bundle / "catalog").mkdir()
+            (bundle / "catalog/archive_urls.py").touch()
+            record["bundle_sha256"] = catalogctl.sha256_tree(bundle, excluded={"docker-compose.yml"})
+            catalogctl.atomic_json(state, record)
+        subprocess.run(
+            ["git", "update-ref", "refs/catalog/archive-floor", active["bundle_revision"]],
+            cwd=self.controller.root,
+            check=True,
+        )
+        with (
+            mock.patch.object(self.controller, "stop_writers") as stop,
+            self.assertRaisesRegex(catalogctl.CatalogError, "archive floor"),
+        ):
+            self.controller.rollback_release()
+        stop.assert_not_called()
+        self.assertFalse(self.layout.journal.exists())
+        self.assertEqual(catalogctl.require_json(self.layout.active), active)
+        self.assertEqual(catalogctl.require_json(self.layout.rollback), rollback)
 
     def test_rollback_refuses_while_a_candidate_changed_or_is_changing_the_database(self) -> None:
         for state, message in (
@@ -2056,6 +2109,20 @@ class ControllerTestCase(unittest.TestCase):
         ):
             with self.assertRaisesRegex(catalogctl.CatalogError, "partial startup"):
                 self.controller.start()
+
+    def test_prepare_and_rollback_refuse_to_reopen_pre_archive_site(self):
+        active, _ = self.rollback_fixture()
+        bundle = Path(active["release_dir"])
+        (bundle / "catalog").mkdir()
+        (bundle / "catalog/archive_urls.py").touch()
+        active["bundle_sha256"] = catalogctl.sha256_tree(bundle, excluded={"docker-compose.yml"})
+        catalogctl.atomic_json(self.layout.active, active)
+        manifest, _ = self.write_manifest()
+        with self.prepare_environment(), self.assertRaisesRegex(catalogctl.CatalogError, "pre-archive"):
+            self.controller.prepare(manifest)
+        with self.assertRaisesRegex(catalogctl.CatalogError, "pre-archive"):
+            self.controller.rollback_release()
+        self.assertFalse(self.layout.journal.exists())
 
     def test_rollback_finalization_invalidates_before_start_and_journal_removal(self) -> None:
         active, rollback = self.rollback_fixture(

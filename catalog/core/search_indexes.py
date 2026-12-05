@@ -231,6 +231,13 @@ def swap_generation_aliases(client, alias_to_index):
             previous[alias] = current
             actions.append({"remove": {"index": current, "alias": alias}})
         actions.append({"add": {"index": index_name, "alias": alias}})
+    if settings.ARCHIVE_ONLY:
+        # Detach legacy aliases in the public swap. Keep physical generations for release recovery.
+        private = {doc._index._name for doc in (*RELATED_DOCUMENTS.values(), CuratorPublicationDoc)}
+        for index, metadata in client.indices.get_alias().items():
+            for alias in metadata["aliases"]:
+                if alias in private or alias.startswith("autocomplete_"):
+                    actions.append({"remove": {"index": index, "alias": alias}})
     client.indices.update_aliases(actions=actions)
     for alias in alias_to_index:
         try:
@@ -906,58 +913,33 @@ def _publication_documents(queryset, doc_class):
         )
 
 
-def search_index_counts():
-    return {
-        AuthorDoc._index._name: Author.objects.count(),
-        ContainerDoc._index._name: Container.objects.count(),
-        ModelDocumentationDoc._index._name: ModelDocumentation.objects.count(),
-        PlatformDoc._index._name: Platform.objects.count(),
-        SponsorDoc._index._name: Sponsor.objects.count(),
-        TagDoc._index._name: Tag.objects.count(),
-        PublicationDoc._index._name: Publication.api.primary().filter(status=Publication.Status.REVIEWED).count(),
-        CuratorPublicationDoc._index._name: Publication.api.primary().count(),
-    }
+def search_index_querysets():
+    primary = Publication.api.primary()
+    yield PublicationDoc, primary.filter(status=Publication.Status.REVIEWED)
+    if settings.ARCHIVE_ONLY:
+        return
+    yield CuratorPublicationDoc, primary
+    for model, document in RELATED_DOCUMENTS.items():
+        yield document, model.objects.all()
 
 
 def bulk_index_all():
-    client = rebuild_client()
-    related_querysets = (
-        (AuthorDoc, Author.objects.all()),
-        (ContainerDoc, Container.objects.all()),
-        (ModelDocumentationDoc, ModelDocumentation.objects.all()),
-        (PlatformDoc, Platform.objects.all()),
-        (SponsorDoc, Sponsor.objects.all()),
-        (TagDoc, Tag.objects.all()),
-    )
-    builds = [
-        (doc_class, _document_actions(doc_class, queryset), queryset.count())
-        for doc_class, queryset in related_querysets
-    ]
-
-    public_publications = Publication.api.primary().filter(status=Publication.Status.REVIEWED)
-    curator_publications = Publication.api.primary()
-    builds.extend(
-        (
-            (
-                PublicationDoc,
-                _publication_documents(public_publications, PublicationDoc),
-                public_publications.count(),
-            ),
-            (
-                CuratorPublicationDoc,
-                _publication_documents(curator_publications, CuratorPublicationDoc),
-                curator_publications.count(),
-            ),
-        )
-    )
-    return rebuild_document_indices(client, builds)
+    builds = []
+    for document, queryset in search_index_querysets():
+        if document in (PublicationDoc, CuratorPublicationDoc):
+            actions = _publication_documents(queryset, document)
+        else:
+            actions = _document_actions(document, queryset)
+        builds.append((document, actions, queryset.count()))
+    return rebuild_document_indices(rebuild_client(), builds)
 
 
 def validate_search_indices():
     client = rebuild_client()
-    expected_counts = search_index_counts()
     actual_counts = {}
-    for alias, expected_count in expected_counts.items():
+    for document, queryset in search_index_querysets():
+        alias = document._index._name
+        expected_count = queryset.count()
         if _alias_target(client, alias) is None:
             raise SearchRebuildError("search alias '{0}' is missing".format(alias))
         actual_count = _index_doc_count(client, alias)
@@ -967,7 +949,8 @@ def validate_search_indices():
                 "alias '{0}' has {1} documents; expected {2}".format(alias, actual_count, expected_count)
             )
     client.search(index=PublicationDoc._index._name, size=1, query={"match_all": {}})
-    client.search(index=CuratorPublicationDoc._index._name, size=1, query={"match_all": {}})
+    if not settings.ARCHIVE_ONLY:
+        client.search(index=CuratorPublicationDoc._index._name, size=1, query={"match_all": {}})
     return actual_counts
 
 

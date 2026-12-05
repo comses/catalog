@@ -22,11 +22,10 @@ validate_scripts() {
         scripts/deploy.sh
         scripts/publish-release.sh
         scripts/dev-restore.sh
+        scripts/checkout-archive-release.sh
         scripts/checkout-citation.sh
         deploy/docker/prod.sh
         deploy/docker/scheduler.sh
-        deploy/cron/daily_catalog_tasks
-        deploy/cron/monthly_catalog_tasks
         deploy/cron/backup_database
     )
     for script in "${scripts[@]}"; do
@@ -55,8 +54,38 @@ validate_compose() {
         CATALOG_ENV="${environment}" CATALOG_DOMAIN="${domain}" \
             bash scripts/compose.sh "${environment}" "${rendered}"
         docker compose -f "${rendered}" config --quiet
-        grep -Fq "catalog.settings.${environment}" "${rendered}"
+        docker compose -f "${rendered}" config --format json > "${temporary}/services.json"
+        python3 - "${temporary}/services.json" "${environment}" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as config:
+    project = json.load(config)
+services = project["services"]
+assert project["networks"]["archive_backend"]["internal"]
+assert all(set(spec["networks"]) == {"archive_backend"} for name, spec in services.items() if name != "nginx")
+assert set(services["nginx"]["networks"]) == {"archive_edge"}
+web = services["django"]
+assert web["environment"]["DJANGO_SETTINGS_MODULE"] == f"catalog.settings.{sys.argv[2]}"
+assert web["environment"]["DB_USER"] == "catalog_archive_reader"
+assert {secret["source"] for secret in web["secrets"]} == {"catalog_archive_config"}
+assert all(mount["type"] == "volume" for mount in web["volumes"])
+assert {service for service, spec in services.items() if spec.get("ports")} == {"nginx"}
+assert any(mount["target"] == "/shared/backups" for mount in services["scheduler"]["volumes"])
+PYTHON
     done
+
+    local nginx_image
+    nginx_image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["services"]["nginx"]["image"])' "${temporary}/services.json")
+    docker run --rm --network none -v "${PWD}/deploy/nginx/catalog-haproxy.conf:/etc/nginx/nginx.conf:ro" \
+        "${nginx_image}" sh -ec '
+            mkdir -p /catalog
+            nginx
+            for path in /publications /publications/123 /visualization; do
+                test "$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "http://localhost$path?q=test")" = "301 http://localhost$path/?q=test"
+            done
+            test "$(curl -s -o /dev/null -w "%{http_code}" http://localhost/admin)" = 404
+        '
 }
 
 publish_image() {

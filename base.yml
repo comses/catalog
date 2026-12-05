@@ -60,8 +60,6 @@ services:
       retries: 5
       start_period: 10s
   django:
-    volumes:
-      - ${CATALOG_SHARED_DIR:-./docker/shared}:/shared
     environment:
       DJANGO_SETTINGS_MODULE: 'catalog.settings.prod'
       LANG: "C.UTF-8"
@@ -70,8 +68,6 @@ services:
       DB_NAME: comses_catalog
       DB_PORT: 5432
       ELASTICSEARCH_HOST: elasticsearch
-    secrets:
-      - catalog_django_config
     depends_on:
       db:
         condition: service_healthy

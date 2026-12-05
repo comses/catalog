@@ -148,6 +148,7 @@ MIDDLEWARE = (
 # FIXME: is Bokeh served in an iframe?
 # X_FRAME_OPTIONS = 'DENY'
 
+ARCHIVE_ONLY = False
 ROOT_URLCONF = "catalog.urls"
 WSGI_APPLICATION = "catalog.wsgi.application"
 # cookie storage vs session storage of django messages

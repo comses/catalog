@@ -24,6 +24,9 @@ class SearchOperations(BackupOperations):
     def rebuild_search(self, compose_file: Path) -> dict[str, str]:
         """Rebuilds search and visualization with the release's code while preserving active recovery targets."""
         self.restore_active_aliases(compose_file)
+        # A rollback can use a release that predates the archive reader.
+        if (compose_file.parent / "catalog/core/management/commands/configure_archive_reader.py").is_file():
+            self.manage(compose_file, "configure_archive_reader")
         self.manage(compose_file, "rebuild_es_index")
         self.manage(compose_file, "validate_search_indexes")
         self.manage(compose_file, "populate_visualization_cache", "--clear")

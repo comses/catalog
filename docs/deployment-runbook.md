@@ -153,6 +153,22 @@ sha256sum "$MANIFEST"
 The workflow keeps the manifest for 90 days; a tagged release keeps it as a GitHub Release asset.
 After the first official publication an organization owner makes the `ghcr.io/comses/catalog` package public, so hosts pull without credentials.
 
+### Install the host release selector
+
+On each host, set `ARCHIVE_FLOOR` to the approved full commit ID of the earliest eligible archive release. From the canonical repository, install the selector from the fetched main branch. The selector is installed outside the checkout and can be refreshed with the same floor, including after an interrupted installation.
+
+```sh
+(
+    git fetch origin +refs/heads/main:refs/remotes/origin/main || exit 1
+    selector=$(mktemp) || exit 1
+    trap 'rm -f "$selector"' EXIT
+    git show refs/remotes/origin/main:scripts/checkout-archive-release.sh > "$selector" || exit 1
+    bash "$selector" --install "${ARCHIVE_FLOOR:?approved full commit required}"
+) || exit 1
+```
+
+The installed selector fetches main before each checkout and accepts only revisions on that history at or above the floor. Ordinary rollback uses the saved release and checks its revision against the local floor before stopping services. Use the installed selector for manual and automated release selection. Keep the archive path and method restrictions at the upstream proxy across releases, including first-cutover fallback.
+
 ## 4. Release on an existing host
 
 From the workstation, copy the manifest and connect:
@@ -167,9 +183,7 @@ On the host, check out the manifest's commit in the canonical checkout and run t
 ```sh
 cd /srv/apps/comses-catalog || exit 1
 MANIFEST="$HOME/release-manifest.json"
-RELEASE_COMMIT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["catalog_revision"])' "$MANIFEST")"
-git fetch origin main
-git checkout --detach "$RELEASE_COMMIT"
+"$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
 make host-check
 make prepare MANIFEST="$MANIFEST"
 make backup
@@ -185,15 +199,15 @@ make release-report
 `backup` takes a fresh dump of the running release and verifies it; `migrate` refuses unless such a backup exists from the last 24 hours, taken before any earlier migration attempt.
 `drain` stops the scheduler, then Django, and removes their containers, so a daemon restart or reboot cannot bring them back; the site is unavailable from here until `activate` succeeds.
 `migrate` prints and records the migration plan, then applies it explicitly and records whether anything was applied.
-`rebuild` builds new search generations, validates their counts, switches all aliases at once, and refreshes the visualization cache.
+`rebuild` builds new search generations, validates their counts, switches the public alias and detaches obsolete curator and lookup aliases, and refreshes the visualization cache.
 `activate` switches search to the generation `rebuild` validated, starts the new release, waits for every service's healthcheck, requests a page through nginx, then records it as active and keeps the previous release for rollback.
 `validate` confirms that every required service is healthy, that the running containers use the manifest's images and commit, that no migrations are pending, that search validates, and that nginx answers.
 
 Complete staging QA:
 
 1. Compare database and search counts with the previous release report.
-2. Repeat the browser checks from Section 1 through `https://staging-catalog.comses.net`.
-3. Confirm the release report uses `django.core.mail.backends.filebased.EmailBackend`; mail lands in `/srv/apps/comses-catalog/docker/deploy/shared/mail`.
+2. Through the staging edge, check home, search, a reviewed publication, visualizations and a zero-result search. Verify an unreviewed publication detail, `/curator/export/`, `/merges/`, `/api/publications/`, `/accounts/login/`, and `/admin/` return 404. A POST to a public page must return 405.
+3. Confirm the release report uses `django.core.mail.backends.dummy.EmailBackend`. Check that only nginx publishes a port and the public Django container has no backup bind mount.
 4. Record the approved manifest SHA-256 from `make status` or the release report.
 
 Staging must never hold working SMTP credentials.
@@ -227,8 +241,8 @@ Use the staging-approved manifest and nothing else.
 Do not rebuild, download a newer manifest, or transfer staging data.
 Copy the manifest to the production host, confirm its SHA-256 equals the approved value, and run the same phases as Section 4.
 
-Production additionally requires complete SMTP settings in `config.ini`.
-Confirm that its release report shows the approved manifest, the SMTP email backend, plausible counts, and, as `latest_backup`, the verified backup taken before the drain, then repeat the browser checks through `https://catalog.comses.net`.
+Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. No SMTP credentials are required.
+Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and, as `latest_backup`, the verified backup taken before the drain, then repeat the browser checks through `https://catalog.comses.net`.
 
 ## 7. First deployment from a dump
 
@@ -256,9 +270,7 @@ Leave it empty only for a TLS proxy on the same host.
 ```sh
 cd /srv/apps/comses-catalog || exit 1
 MANIFEST="$HOME/release-manifest.json"
-RELEASE_COMMIT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["catalog_revision"])' "$MANIFEST")"
-git fetch origin main
-git checkout --detach "$RELEASE_COMMIT"
+"$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
 make storage-prepare
 make storage-preflight
 make configure HOST_ID=staging HTTP_BIND='<private-address>:80'
@@ -270,7 +282,7 @@ make host-check
 `storage-preflight` changes nothing: it confirms the `/srv` mount, the canonical checkout, those directories, the infrastructure's backups directory, and the kernel setting, so a host the infrastructure has not converged fails here rather than later.
 `configure` runs as the operator, writes the fixed identity, and generates the database and Django secrets once; it is idempotent and refuses to change a host from staging to production or back.
 A later run keeps the recorded HTTP bind unless `HTTP_BIND` names a different one.
-Leave staging SMTP settings empty; production needs host, port, user, and password.
+Revoke legacy SMTP credentials after retiring the mail-enabled installation.
 
 Restore and activate:
 
@@ -323,9 +335,7 @@ Copy the manifest to the host as in Section 3, then:
 
 ```sh
 MANIFEST="$HOME/release-manifest.json"
-RELEASE_COMMIT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["catalog_revision"])' "$MANIFEST")"
-git fetch origin main
-git checkout --detach "$RELEASE_COMMIT"
+"$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
 make storage-prepare
 make storage-preflight
 make configure HOST_ID=prod HTTP_BIND='<private-address>:80' IMPORT_CONFIG="$PWD/deploy/conf/config.ini"
@@ -335,7 +345,7 @@ make prepare MANIFEST="$MANIFEST"
 
 `storage-preflight` fails until the infrastructure has converged the host with Catalog's backups directory and kernel setting; that convergence belongs before the window.
 
-`IMPORT_CONFIG` copies the old `deploy/conf/config.ini` values for every key of the new template except the database section, so email, Sentry, the audit account, and the Django secret key carry over while the new database gets a new password.
+`IMPORT_CONFIG` copies the old `deploy/conf/config.ini` values for every key of the new template except the database section, so the audit account, Sentry settings and the maintenance Django signing key carry over while the new database gets a new password.
 The result lists only the imported key names.
 The running old containers keep the files they started with, although the new checkout no longer contains some of them; the fallback checks the old commit out again before restarting them.
 
@@ -383,8 +393,8 @@ make release-report
 ### Verify and accept
 
 1. The restored counts equal the final dump's, and `make validate` passes.
-2. Through `https://catalog.comses.net`, and through the edge HAProxy directly, bypassing Cloudflare: browse, search, visualization, a publication page, login, and the curator export work, and `robots.txt` answers.
-3. The release report shows the SMTP email backend, `make backup-status` reports a verified backup, and the scheduler's `/etc/cron.d/catalog-backup` names the nightly backup.
+2. Through `https://catalog.comses.net`, and through the edge HAProxy directly, bypassing Cloudflare: browse, search, visualization, a reviewed publication page and `robots.txt` work. Confirm curator export, login, submissions, merges and admin paths return 404.
+3. The release report shows the dummy email backend, `make backup-status` reports a verified backup, and the scheduler's `/etc/cron.d/catalog-backup` names the nightly backup.
 4. The service owner accepts the cutover, or the fallback below runs.
 
 ### Fallback
@@ -451,6 +461,7 @@ The replacement keeps the host's restore, drain, and migration records, so a res
 ### Recovery policy
 
 The previous release and its generated configuration are always kept.
+For the first archive cutover, restrict public traffic at the upstream proxy to the archive paths and GET/HEAD before activation. Automatic recovery can restart the preceding write-enabled release if activation fails. Once the archive is active, the controller refuses to prepare or roll back to a pre-archive release.
 `make rollback` stops the active release's writers, rebuilds the search generations and the visualization cache with the previous release's own code from the current database, then starts that release; running it again returns to the newer one the same way.
 The previous generations are snapshots of an older database, so rebuilding them is what makes search correct after a rollback; the site is unavailable for the rebuild, about seven minutes on the CoMSES hosts.
 It is refused while a candidate has applied migrations or has a restore or migration in progress, for the same reason `make start` is.
@@ -512,9 +523,7 @@ COMPOSE="$(python3 -c 'import json; print(json.load(open("docker/deploy/state/ca
 docker compose -p comses-catalog -f "$COMPOSE" up -d --no-build --wait django nginx
 ```
 
-Through an SSH tunnel to the drill's loopback port, run Section 1's browser checks and verify a curator edit reaches both the database and search.
-Check that the scheduler is absent and mail uses the file backend.
-Test edits change only the drill database; discard or explicitly reverse them before accepting a replacement as production data.
+Through an SSH tunnel to the drill's loopback port, run Section 4's archive browser checks. Verify the scheduler is absent and the release uses the dummy email backend.
 Stop the temporary web services before retrying any restore, migration, or rebuild:
 
 ```sh
@@ -536,17 +545,17 @@ This procedure does not establish off-host backup coverage or a rehearsed produc
 
 ### Host layout
 
-Django and the scheduler mount `CATALOG_BACKUP_DIR` directly at `/shared/backups`.
+Only the scheduler service mounts `CATALOG_BACKUP_DIR` at `/shared/backups`. Controller management commands use disposable scheduler containers.
 The controller sets it to `/srv/backups/comses_model_catalog` on managed hosts;
 Compose refuses to create a missing source directory. Local development keeps
 `docker/shared/backups` through its existing `/shared` mount.
 
 When replacing a release that used the checkout backup bind, keep the canonical
 backup directory and its `.backup.lock` intact. Prepare the new candidate, drain
-the old Django and scheduler containers, and complete the release with both using
+the old Django and scheduler containers, and complete the release with only the scheduler using
 the direct mount before removing the obsolete host bind and its fstab entry.
 Coordinate that removal with infrastructure convergence so it cannot recreate the
-bind. Verify the running containers' `/shared/backups` source is
+bind. Verify the scheduler's `/shared/backups` source is
 `/srv/backups/comses_model_catalog`, then unmount only
 `/srv/apps/comses-catalog/docker/deploy/shared/backups`; do not delete or copy the
 canonical directory. Retain the old bind while an older release is still needed
@@ -585,23 +594,22 @@ A release or rollback recreates the containers and discards their logs; a failed
 
 ### Backups and scheduler
 
-After a publication or autocomplete edit commits, the application queues its object ID in PostgreSQL and attempts to refresh search immediately.
-The scheduler runs `retry_search_updates` every minute to replay outstanding edits from current database records after Elasticsearch recovers.
-Repeated per-document failures are reported in the scheduler logs and remain queued.
-If the application exits between the edit committing and the ID being queued, the next release rebuild reconciles search from PostgreSQL.
+The public web process receives a separate `archive.ini` containing its signing key and database password. The controller creates this file in the host secrets directory at prepare. After migrations, rebuild provisions the `catalog_archive_reader` login with SELECT on the bibliographic tables needed by public pages. Keep the owner's `config.ini` and backups accessible only to management containers. The public browser DSN is rendered into the web environment at prepare. Server-side archive errors go to container logs on the isolated backend network. Private curation routes are available in local development.
 
-The scheduler container runs the nightly backup at 02:00 UTC from `/etc/cron.d/catalog-backup`, the schedule the CoMSES infrastructure declares for this workload, and the application's daily and monthly tasks from `cron.daily` and `cron.monthly`.
+During an upgrade the archive detaches private search aliases. Keep their physical generations through the rollback period. After acceptance, an operator can remove the specific obsolete generations after checking that no active, candidate or rollback snapshot references them.
+
+The archive preserves the link status recorded in its snapshot. The scheduler runs only the Catalog nightly backup at 02:00 UTC. For an authorized metadata correction, take a verified backup, drain the web and scheduler, apply the correction privately, then complete the release rebuild, activation and validation before reopening ingress. Archive releases do not enqueue live edits.
+
 `manage.py backup_database` holds `.backup.lock`, writes a PostgreSQL custom-format dump validated with `pg_restore --list`, its SHA-256 file, a JSON receipt, and the `last-successful-backup` marker into the backups root, and removes dumps older than 30 days.
 Partial dumps are owner-only from creation; completed backups retain operator ownership and group read access.
 The dump and its receipt counts use the same exported PostgreSQL snapshot, so concurrent application edits cannot make those counts describe a later database state.
 Receipts created by earlier releases are unchanged and may contain counts taken after the dump.
 `make backup` runs the same command before a release and verifies the result from the host; `make backup-status MAX_AGE=86400` fails unless the latest receipt verifies, the marker names it, and it is under a day old.
-These backups share the `/srv` volume with the database; losing that volume loses both, and off-host copies are still to come.
+These backups share the `/srv` volume with the database. Infrastructure must copy completed dumps, checksums and receipts to independent restricted storage. Before production acceptance, restore one such copy on a separate target using the data recovery procedure above and compare its receipt counts and representative records. Record the location and last successful drill with the installation.
 
 ```sh
 COMPOSE=/srv/apps/comses-catalog/docker/deploy/runtime/docker-compose.yml
 docker compose -p comses-catalog -f "$COMPOSE" exec -T scheduler cat /etc/cron.d/catalog-backup </dev/null
-docker compose -p comses-catalog -f "$COMPOSE" exec -T scheduler run-parts --test /etc/cron.daily </dev/null
 docker compose -p comses-catalog -f "$COMPOSE" logs --since 24h scheduler
 cat /srv/backups/comses_model_catalog/last-successful-backup
 ```

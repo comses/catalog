@@ -7,6 +7,7 @@ import getpass
 import grp
 import io
 import os
+import secrets
 import shutil
 import stat
 import string
@@ -198,8 +199,6 @@ class HostOperations(ControllerBase):
         config_path = self.layout.secrets / "config.ini"
         imported: list[str] = []
         if not password_path.exists() and not config_path.exists():
-            import secrets
-
             password = secrets.token_urlsafe(45)
             secret_key = secrets.token_urlsafe(75)
             template_path = self.root / "deploy" / "conf" / "config.template.ini"
@@ -225,6 +224,17 @@ class HostOperations(ControllerBase):
             "config": str(config_path),
             "imported": imported,
         }
+
+    def ensure_archive_config(self) -> None:
+        path = self.layout.secrets / "archive.ini"
+        if path.exists():
+            self.require_safe_file(path, secret=True)
+            return
+        payload = (
+            f"[db]\nPASSWORD={secrets.token_urlsafe(45)}\n"
+            f"[django]\nSECRET_KEY={secrets.token_urlsafe(75)}\nAUDIT_ACCOUNT_USERNAME=\n"
+        )
+        atomic_write(path, payload.encode(), 0o600)
 
     def host_check(self) -> dict[str, Any]:
         host = self.host()
@@ -252,10 +262,6 @@ class HostOperations(ControllerBase):
                 ) from error
 
         required_options = [("db", "PASSWORD"), ("django", "SECRET_KEY")]
-        if host.host_id == "prod":
-            required_options.extend(
-                ("email", option) for option in ("EMAIL_HOST", "EMAIL_PORT", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD")
-            )
         missing_options = [
             f"{section}.{option}" for section, option in required_options if not setting(section, option)
         ]
@@ -264,13 +270,6 @@ class HostOperations(ControllerBase):
         database_password = (self.layout.secrets / "postgres_password").read_text(encoding="utf-8").rstrip("\r\n")
         if setting("db", "PASSWORD") != database_password:
             raise CatalogError("database passwords differ between config.ini and postgres_password")
-        if host.host_id == "prod":
-            try:
-                email_port = int(setting("email", "EMAIL_PORT"))
-            except ValueError as error:
-                raise CatalogError("email.EMAIL_PORT must be an integer") from error
-            if not 1 <= email_port <= 65535:
-                raise CatalogError("email.EMAIL_PORT must be between 1 and 65535")
         self.command_output(["docker", "info"])
         self.command_output(["docker", "compose", "version"])
         if shutil.disk_usage(self.layout.var).free < 10 * 1024**3:
