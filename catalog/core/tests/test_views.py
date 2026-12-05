@@ -4,9 +4,10 @@ from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
 
-from citation.models import Publication
+from citation.models import ModelDocumentation, Publication
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
+from lxml import html
 
 from .common import BaseTest
 
@@ -263,6 +264,26 @@ class PublicationsViewTest(BaseTest):
 
 
 class PublicationDetailViewTest(BaseTest):
+    def test_model_documentation_names_round_trip_in_rendered_json(self):
+        name = 'Guide </script> & <Appendix> "A"'
+        documentation = ModelDocumentation.objects.create(name=name)
+        container = self.create_container(name="Journal")
+        container.save()
+        publication = self.create_publication(title="A model", added_by=self.user, container=container)
+        publication.save()
+        self.login()
+
+        response = self.get(publication.get_absolute_url())
+
+        self.assertNotContains(response, name)
+        page = html.fromstring(response.content)
+        names = page.get_element_by_id("model-documentation-list")
+        self.assertEqual(names.tag, "script")
+        self.assertEqual(names.get("type"), "application/json")
+        self.assertIn({"id": documentation.pk, "name": name}, json.loads(names.text))
+        categories = page.get_element_by_id("model-documentation-categories")
+        self.assertEqual(json.loads(categories.text), ModelDocumentation.CATEGORIES)
+
     def test_canonical_publication_detail_view(self):
         journal_title = "Econometrica"
         container = self.create_container(name=journal_title)
@@ -306,7 +327,9 @@ class PublicationDetailViewTest(BaseTest):
 
         container = self.create_container(name="Econometrica")
         container.save()
-        p = self.create_publication(title="Akjhdfjk kjjd", added_by=self.user, container=container)
+        p = self.create_publication(
+            title="Akjhdfjk kjjd", added_by=self.user, assigned_curator=self.user, container=container
+        )
         p.save()
 
         self.login()
