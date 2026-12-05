@@ -737,7 +737,7 @@ class PublicationDocSearchTest(SimpleTestCase):
     def test_autocomplete_matches_a_partly_typed_name(self):
         search = search_indexes.autocomplete_search(Tag, "Agric", size=5)
         body = search.to_dict()
-        self.assertEqual(body["query"], {"match_bool_prefix": {"name": {"query": "Agric", "operator": "and"}}})
+        self.assertEqual(body["query"], {"match_bool_prefix": {"all_data": {"query": "Agric", "operator": "and"}}})
         self.assertEqual(body["size"], 5)
 
     def test_curator_query_matches_any_selected_tag_and_any_author_token(self):

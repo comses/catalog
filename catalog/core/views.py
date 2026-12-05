@@ -74,6 +74,7 @@ from .forms import (
     SuggestedPublicationForm,
 )
 from .search_indexes import (
+    ALL_DATA_FIELD,
     CuratorPublicationDoc,
     PublicationDoc,
     PublicationDocSearch,
@@ -1058,7 +1059,12 @@ def autocomplete(request):
     content_type = ContentType.objects.get(app_label="citation", model=model_name)
     model = content_type.model_class()
     model_doc = get_search_index(model)
-    response = model_doc.search().query("match", name=search).execute()
+    # Suggested merges also match individual name fragments across multi-word input.
+    response = (
+        model_doc.search()
+        .query("multi_match", type="bool_prefix", fields=["name", ALL_DATA_FIELD], query=search)
+        .execute()
+    )
     return JsonResponse({"matches": [h.to_dict() for h in response.hits]})
 
 

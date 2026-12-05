@@ -674,7 +674,7 @@ def autocomplete_search(model, text, size=25):
     search = doc_class.search()
     if text:
         # the last token matches as a prefix, so a partly typed name finds the complete one
-        search = search.query("match_bool_prefix", name={"query": text, "operator": "and"})
+        search = search.query("match_bool_prefix", **{ALL_DATA_FIELD: {"query": text, "operator": "and"}})
     return search[:size]
 
 
@@ -709,7 +709,16 @@ def get_search_index(model):
         raise ValidationError(_("Invalid model_name"), code="invalid")
 
 
-class AuthorDoc(Document):
+class AutocompleteDocument(Document):
+    # Each autocomplete mapping copies only its name here. Keep complete folded tokens
+    # for prefix queries while preserving the name analyzer used by suggested merges.
+    all_data = edsl.Text(analyzer=analyzer("folded_name", tokenizer="standard", filter=["lowercase", "asciifolding"]))
+
+    class Meta:
+        abstract = True
+
+
+class AuthorDoc(AutocompleteDocument):
     id = edsl.Integer(required=True)
     orcid = edsl.Keyword()
     researcherid = edsl.Keyword()
@@ -731,7 +740,7 @@ class AuthorDoc(Document):
         }
 
 
-class ContainerDoc(Document):
+class ContainerDoc(AutocompleteDocument):
     id = edsl.Integer(required=True)
     name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
     issn = edsl.Keyword()
@@ -750,7 +759,7 @@ class ContainerDoc(Document):
         }
 
 
-class PlatformDoc(Document):
+class PlatformDoc(AutocompleteDocument):
     id = edsl.Integer(required=True)
     name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
 
@@ -768,7 +777,7 @@ class PlatformDoc(Document):
         }
 
 
-class SponsorDoc(Document):
+class SponsorDoc(AutocompleteDocument):
     id = edsl.Integer(required=True)
     name = edsl.Text(copy_to=ALL_DATA_FIELD, analyzer=autocomplete_analyzer, search_analyzer="standard")
 
@@ -786,7 +795,7 @@ class SponsorDoc(Document):
         }
 
 
-class TagDoc(Document):
+class TagDoc(AutocompleteDocument):
     id = edsl.Integer(required=True)
     name = edsl.Text(copy_to=ALL_DATA_FIELD)
 
@@ -804,7 +813,7 @@ class TagDoc(Document):
         }
 
 
-class ModelDocumentationDoc(Document):
+class ModelDocumentationDoc(AutocompleteDocument):
     id = edsl.Integer(required=True)
     name = edsl.Text(
         copy_to=ALL_DATA_FIELD,
