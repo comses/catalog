@@ -174,6 +174,7 @@ class DatabaseOperations(HostOperations):
             candidate = self.update_candidate(
                 candidate,
                 restore_status="in_progress",
+                restore_receipt=None,
                 restore_started_at=utc_now(),
                 restore_artifact=str(dump),
                 restore_sha256=digest,
@@ -261,30 +262,23 @@ class DatabaseOperations(HostOperations):
                     "postgres",
                     f'ALTER DATABASE "{database}" RENAME TO "{old_database}";',
                 )
-                try:
-                    self.psql(
-                        compose_file,
-                        user,
-                        "postgres",
-                        f'ALTER DATABASE "{temporary_database}" RENAME TO "{database}";',
-                    )
-                except Exception:
-                    self.psql(
-                        compose_file,
-                        user,
-                        "postgres",
-                        f'ALTER DATABASE "{old_database}" RENAME TO "{database}";',
-                    )
-                    raise
+                self.psql(
+                    compose_file,
+                    user,
+                    "postgres",
+                    f'ALTER DATABASE "{temporary_database}" RENAME TO "{database}";',
+                )
             except Exception as error:
-                with contextlib.suppress(Exception):
-                    self.terminate_connections(compose_file, user, temporary_database)
-                    self.psql(
-                        compose_file,
-                        user,
-                        "postgres",
-                        f'DROP DATABASE IF EXISTS "{temporary_database}";',
-                    )
+                # After the receipt is recorded, only reconciliation can tell which renames committed.
+                if not candidate.get("restore_receipt"):
+                    with contextlib.suppress(Exception):
+                        self.terminate_connections(compose_file, user, temporary_database)
+                        self.psql(
+                            compose_file,
+                            user,
+                            "postgres",
+                            f'DROP DATABASE IF EXISTS "{temporary_database}";',
+                        )
                 self.update_candidate(
                     candidate,
                     restore_status="failed",

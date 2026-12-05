@@ -12,6 +12,10 @@ inspect_image() {
     citation_revision="$(git rev-parse HEAD:citation)"
     test "$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "${revision}"
     test "$(docker image inspect "${image}" --format '{{index .Config.Labels "org.comses.catalog.citation-revision"}}')" = "${citation_revision}"
+    docker run --rm --network none "${image}" sh -ec '
+        test ! -e /code/citation/docker-compose.yml
+        test ! -e /code/citation/docker/config/django/config.ini
+    '
 }
 
 validate_scripts() {

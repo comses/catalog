@@ -10,7 +10,7 @@ They never share databases, volumes, Compose files, or release state.
 Both deploy the same release manifest, so they run the same image digests.
 
 The host interface is a set of explicit phases.
-Each phase prints exactly one JSON result on stdout, writes progress to stderr, exits non-zero when a check fails, and can be repeated safely.
+Each phase prints one JSON result on stdout, writes progress to stderr and exits non-zero when a check fails. Check `make status` before retrying an interrupted phase. Repeating `backup` takes another dump, and repeating a successful `rollback` switches releases again.
 Operators run the commands below directly, including release selection, staging approval and recovery after a failed or interrupted phase.
 The infrastructure deployment adapter is deferred pending agreement with the infrastructure maintainer and is not part of this delivery.
 This runbook does not require `make catalog-deploy`.
@@ -167,7 +167,7 @@ On each host, set `ARCHIVE_FLOOR` to the approved full commit ID of the earliest
 ) || exit 1
 ```
 
-The installed selector fetches main before each checkout and accepts only revisions on that history at or above the floor. Ordinary rollback uses the saved release and checks its revision against the local floor before stopping services. Use the installed selector for manual and automated release selection. Keep the archive path and method restrictions at the upstream proxy across releases, including first-cutover fallback.
+The installed selector fetches main before each checkout and accepts only revisions on that history at or above the floor. Ordinary rollback uses the saved release and checks its revision against the local floor before stopping services. Use the installed selector for manual and automated release selection. Keep the archive path and method restrictions at the upstream proxy during cutover and across releases.
 
 ## 4. Release on an existing host
 
@@ -184,14 +184,14 @@ On the host, check out the manifest's commit in the canonical checkout and run t
 cd /srv/apps/comses-catalog || exit 1
 MANIFEST="$HOME/release-manifest.json"
 "$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
-make host-check
-make prepare MANIFEST="$MANIFEST"
-make backup
-make drain
-CONFIRM_SCHEMA_MIGRATION=1 make migrate
-make rebuild
-make activate
-make validate
+make host-check &&
+make prepare MANIFEST="$MANIFEST" &&
+make backup &&
+make drain &&
+CONFIRM_SCHEMA_MIGRATION=1 make migrate &&
+make rebuild &&
+make activate &&
+make validate &&
 make release-report
 ```
 
@@ -242,7 +242,7 @@ Do not rebuild, download a newer manifest, or transfer staging data.
 Copy the manifest to the production host, confirm its SHA-256 equals the approved value, and run the same phases as Section 4.
 
 Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. No SMTP credentials are required.
-Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and, as `latest_backup`, the verified backup taken before the drain, then repeat the browser checks through `https://catalog.comses.net`.
+Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and a verified `latest_backup`. The `migrate` result identifies the pre-migration backup; a scheduled backup can become the latest by the time the report runs. Repeat the browser checks through `https://catalog.comses.net`.
 
 ## 7. First deployment from a dump
 
@@ -287,13 +287,13 @@ Revoke legacy SMTP credentials after retiring the mail-enabled installation.
 Restore and activate:
 
 ```sh
-make prepare MANIFEST="$MANIFEST"
-make restore DUMP="$HOME/catalog.sql.xz" CONFIRM=comses_catalog
-CONFIRM_SCHEMA_MIGRATION=1 make migrate
-make rebuild
-make activate
-make validate
-make backup
+make prepare MANIFEST="$MANIFEST" &&
+make restore DUMP="$HOME/catalog.sql.xz" CONFIRM=comses_catalog &&
+CONFIRM_SCHEMA_MIGRATION=1 make migrate &&
+make rebuild &&
+make activate &&
+make validate &&
+make backup &&
 make release-report
 ```
 
@@ -307,39 +307,41 @@ Compare total, primary, public, and search counts with the source, then complete
 
 Production still runs the stack that `main` deployed before this release process: Compose project `catalog`, started from `deploy/state/docker-compose.yml` in the same checkout, with PostgreSQL in the bind mount `docker/pgdata`, Elasticsearch 6 and 8 plus Solr, and nginx publishing port 80.
 The cutover moves the host onto this release process once; every later release follows Section 6.
-It follows the CoMSES legacy migration runbook (`docs/legacy-arbutus-migration.md` in `comses/infrastructure`): rehearse on staging until the procedure is repeatable, obtain a written go/no-go, freeze writes, take a final verified dump, start the new stack, and keep the old one intact and stopped for the rollback period.
-The new stack has its own Compose project, secrets, and volumes, so nothing here modifies the old stack's data.
+Replace the legacy containers after verifying the final dump. Keep the PostgreSQL bind mount (`docker/pgdata`) until the archive has restored and its publication counts match the frozen source.
 
 ### Rehearse and approve
 
 1. Run this whole section on staging first, with the manifest intended for production and with staging set up like production: the single-host stack at production's commit, restored from a production dump.
-   Exercise the fallback as well.
    A staging failure stops the cutover; fix the procedure and rehearse again.
 2. Record the measured downtime, the service owner's written go/no-go, and the window, and announce the downtime.
    The 2026-10-27 staging rehearsal measured 1150 s from the write freeze to a passing `validate` (restore 121 s, migrate 378 s, rebuild 395 s, activate 88 s, validate 83 s); the hosts' volume, not CPU or memory, sets the pace.
 
-### Record the old stack
+### Prepare while the old site serves
+
+Copy the approved manifest to `$HOME/release-manifest.json` on the target host and install the release selector as in Section 3. Set the host identity in the cutover shell.
+
+On the staging rehearsal host:
+
+```sh
+HOST_ID=staging
+```
+
+On the production host during the approved cutover:
+
+```sh
+HOST_ID=prod
+```
+
+On the selected host, prepare the release:
 
 ```sh
 cd /srv/apps/comses-catalog || exit 1
-printf 'OLD_COMMIT=%s\nOLD_COMPOSE=%s\n' "$(git rev-parse HEAD)" "$PWD/deploy/state/docker-compose.yml" > "$HOME/catalog-cutover.env"
-cat deploy/state/release.env
-docker ps -a --filter label=com.docker.compose.project=catalog --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
-```
-
-Keep this output with the cutover record.
-
-### Prepare while the old site serves
-
-Copy the manifest to the host as in Section 3, then:
-
-```sh
 MANIFEST="$HOME/release-manifest.json"
 "$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
-make storage-prepare
-make storage-preflight
-make configure HOST_ID=prod HTTP_BIND='<private-address>:80' IMPORT_CONFIG="$PWD/deploy/conf/config.ini"
-make host-check
+make storage-prepare &&
+make storage-preflight &&
+make configure HOST_ID="${HOST_ID:?set the cutover host identity}" HTTP_BIND='<private-address>:80' IMPORT_CONFIG="$PWD/deploy/conf/config.ini" &&
+make host-check &&
 make prepare MANIFEST="$MANIFEST"
 ```
 
@@ -347,26 +349,37 @@ make prepare MANIFEST="$MANIFEST"
 
 `IMPORT_CONFIG` copies the old `deploy/conf/config.ini` values for every key of the new template except the database section, so the audit account, Sentry settings and the maintenance Django signing key carry over while the new database gets a new password.
 The result lists only the imported key names.
-The running old containers keep the files they started with, although the new checkout no longer contains some of them; the fallback checks the old commit out again before restarting them.
 
 ### Freeze writes and take the final dump
 
 From here the site is unavailable.
-Stop every old service except the database, dump and verify it, then stop it too and keep a reboot from restarting the old stack:
+In bash or zsh, disable automatic restarts for the legacy project before stopping its writers. Keep the database running until the dump is verified:
 
 ```sh
-OLD_DB="$(docker ps -q --filter label=com.docker.compose.project=catalog --filter label=com.docker.compose.service=db)"
-docker ps -q --filter label=com.docker.compose.project=catalog | grep -vx "$OLD_DB" | xargs -r docker stop
 DUMP="/srv/backups/comses_model_catalog/cutover-$(date -u +%Y%m%dT%H%M%SZ).dump"
-docker exec "$OLD_DB" pg_dump --username catalog --format custom --no-owner --no-privileges comses_catalog > "$DUMP"
-docker exec -i "$OLD_DB" pg_restore --list < "$DUMP" > /dev/null
-(cd "$(dirname "$DUMP")" && sha256sum "$(basename "$DUMP")" > "$(basename "$DUMP").sha256")
-docker exec "$OLD_DB" psql --username catalog --dbname comses_catalog --tuples-only --no-align \
-  --command "SELECT count(*), count(*) FILTER (WHERE is_primary) FROM citation_publication;"
-docker stop "$OLD_DB"
-docker ps -aq --filter label=com.docker.compose.project=catalog | xargs -r docker update --restart=no
-printf 'DUMP=%s\n' "$DUMP" >> "$HOME/catalog-cutover.env"
+(
+  set -e
+  set -o pipefail
+  set -o noclobber
+  umask 027
+  OLD_DB="$(docker ps -q --filter label=com.docker.compose.project=catalog --filter label=com.docker.compose.service=db)"
+  if [ "$(printf '%s\n' "$OLD_DB" | wc -w)" -ne 1 ]; then
+    echo "Expected exactly one running legacy database container" >&2
+    exit 1
+  fi
+  docker ps -aq --filter label=com.docker.compose.project=catalog | xargs -r docker update --restart=no
+  docker ps -q --filter label=com.docker.compose.project=catalog | awk -v db="$OLD_DB" '$0 != db' | xargs -r docker stop
+  docker exec "$OLD_DB" pg_dump --username catalog --format custom --no-owner --no-privileges comses_catalog > "$DUMP"
+  docker exec -i "$OLD_DB" pg_restore --file=/dev/null < "$DUMP"
+  (cd "$(dirname "$DUMP")" && sha256sum "$(basename "$DUMP")" > "$(basename "$DUMP").sha256")
+  docker exec "$OLD_DB" psql --username catalog --dbname comses_catalog --tuples-only --no-align \
+    --command "SELECT count(*), count(*) FILTER (WHERE is_primary) FROM citation_publication;" > "$DUMP.counts"
+  docker stop "$OLD_DB"
+  docker ps -aq --filter label=com.docker.compose.project=catalog | xargs -r docker rm
+)
 ```
+
+Keep the dump, its checksum and the sibling `.counts` file together. If this block fails, investigate before starting restore.
 
 ### Restore, migrate, rebuild, and switch
 
@@ -375,16 +388,16 @@ Run the long phases in their own session, so a dropped SSH connection cannot int
 ```sh
 run_phase() {
   setsid -w nohup make "$@" > "$HOME/cutover-$1.log" 2>&1 < /dev/null
-  status=$?
+  phase_rc=$?
   tail -n 30 "$HOME/cutover-$1.log"
-  return "$status"
+  return "$phase_rc"
 }
-run_phase restore DUMP="$DUMP" CONFIRM=comses_catalog
-run_phase migrate CONFIRM_SCHEMA_MIGRATION=1
-run_phase rebuild
-run_phase activate
-make validate
-make backup
+run_phase restore DUMP="$DUMP" CONFIRM=comses_catalog &&
+run_phase migrate CONFIRM_SCHEMA_MIGRATION=1 &&
+run_phase rebuild &&
+run_phase activate &&
+make validate &&
+make backup &&
 make release-report
 ```
 
@@ -392,40 +405,10 @@ make release-report
 
 ### Verify and accept
 
-1. The restored counts equal the final dump's, and `make validate` passes.
-2. Through `https://catalog.comses.net`, and through the edge HAProxy directly, bypassing Cloudflare: browse, search, visualization, a reviewed publication page and `robots.txt` work. Confirm curator export, login, submissions, merges and admin paths return 404.
+1. Confirm `make validate` passes. Run `cat "$DUMP.counts"` for the frozen source's `total|primary` publication counts. Both must match `database_counts.citation_publication` and `database_counts.primary_publication`, respectively, in the release report.
+2. Use `https://staging-catalog.comses.net` for rehearsal and `https://catalog.comses.net` for production. Check through that URL and through the edge HAProxy directly, bypassing Cloudflare: browse, search, visualization, a reviewed publication page and `robots.txt` work. Confirm curator export, login, submissions, merges and admin paths return 404.
 3. The release report shows the dummy email backend, `make backup-status` reports a verified backup, and the scheduler's `/etc/cron.d/catalog-backup` names the nightly backup.
-4. The service owner accepts the cutover, or the fallback below runs.
-
-### Fallback
-
-Before acceptance, any failure returns the host to the old stack.
-Anything written to the new database after activation is lost, so curators must not work until acceptance.
-
-```sh
-cd /srv/apps/comses-catalog || exit 1
-. "$HOME/catalog-cutover.env"
-docker ps -q --filter label=com.docker.compose.project=comses-catalog | xargs -r docker stop
-docker ps -aq --filter label=com.docker.compose.project=comses-catalog | xargs -r docker update --restart=no
-git checkout --detach "$OLD_COMMIT"
-docker ps -aq --filter label=com.docker.compose.project=catalog | xargs -r docker update --restart=always
-docker compose -p catalog -f "$OLD_COMPOSE" start
-```
-
-The old Django takes about a minute after `start` before it answers; check the site after that, not immediately.
-
-To try again later, discard the never-accepted new installation and start over at "Prepare while the old site serves", running `make configure` without `IMPORT_CONFIG` because the secrets already exist:
-
-```sh
-docker ps -aq --filter label=com.docker.compose.project=comses-catalog | xargs -r docker rm -f
-docker volume ls -q --filter label=com.docker.compose.project=comses-catalog | xargs -r docker volume rm
-mv docker/deploy/state "docker/deploy/state.failed-$(date -u +%Y%m%dT%H%M%SZ)"
-```
-
-### Rollback period and cleanup
-
-Keep the stopped old containers, their images and volumes, `docker/pgdata`, `deploy/state`, the old `deploy/conf` secrets, and the cutover dump for the rollback period agreed with the service owner.
-Remove them only afterwards and with the owner's approval; never as part of the cutover.
+4. After the checks pass and the service owner accepts the archive, retire the legacy database bind mount (`docker/pgdata`) and any confirmed legacy-only storage. If either count differs or the restore or validation failed, retain the old data and investigate. Keep the verified cutover dump, checksum and source counts with the backups.
 
 ## Failures and recovery
 
@@ -460,8 +443,8 @@ The replacement keeps the host's restore, drain, and migration records, so a res
 
 ### Recovery policy
 
-The previous release and its generated configuration are always kept.
-For the first archive cutover, restrict public traffic at the upstream proxy to the archive paths and GET/HEAD before activation. Automatic recovery can restart the preceding write-enabled release if activation fails. Once the archive is active, the controller refuses to prepare or roll back to a pre-archive release.
+Section 8 replaces the legacy containers. On that first activation there is no previous controller-managed release to restart.
+When upgrading an existing controller-managed installation to the archive, restrict public traffic at the upstream proxy to the archive paths and GET/HEAD before activation. Automatic recovery can restart its preceding write-enabled release if activation fails. Once the archive is active, the controller refuses to prepare or roll back to a pre-archive release.
 `make rollback` stops the active release's writers, rebuilds the search generations and the visualization cache with the previous release's own code from the current database, then starts that release; running it again returns to the newer one the same way.
 The previous generations are snapshots of an older database, so rebuilding them is what makes search correct after a rollback; the site is unavailable for the rebuild, about seven minutes on the CoMSES hosts.
 It is refused while a candidate has applied migrations or has a restore or migration in progress, for the same reason `make start` is.
@@ -502,10 +485,10 @@ Catalog's off-host backup integration and infrastructure recovery orchestration 
 On the isolated target, after Section 7's host checks and `prepare`, set `DUMP` to the selected archive's absolute path:
 
 ```sh
-(cd "$(dirname "$DUMP")" && sha256sum --check "$(basename "$DUMP").sha256")
-make restore DUMP="$DUMP" CONFIRM=comses_catalog
-CONFIRM_SCHEMA_MIGRATION=1 make migrate
-make rebuild
+(cd "$(dirname "$DUMP")" && sha256sum --check "$(basename "$DUMP").sha256") &&
+make restore DUMP="$DUMP" CONFIRM=comses_catalog &&
+CONFIRM_SCHEMA_MIGRATION=1 make migrate &&
+make rebuild &&
 make status
 ```
 
@@ -572,7 +555,7 @@ Release state lives on the persistent `/srv` volume inside the Git-ignored `dock
 | `/srv/apps/comses-catalog/docker/deploy/state/` | candidate, active, rollback, journal, and history |
 | `/srv/apps/comses-catalog/docker/deploy/releases/` | immutable release bundles and rendered Compose files |
 | `/srv/apps/comses-catalog/docker/deploy/runtime/` | the active release's Compose file |
-| `/srv/apps/comses-catalog/docker/deploy/shared/` | staging mail |
+| `/srv/apps/comses-catalog/docker/deploy/shared/` | shared directory retained for compatibility with older releases |
 | `/srv/apps/comses-catalog/docker/deploy/receipts/`, `reports/` | restore receipts, release reports, and the logs kept from failed activations |
 | `/srv/backups/comses_model_catalog/` | the infrastructure's backups root for this workload: verified dumps with their checksums and receipts, the `last-successful-backup` marker, and the `.backup.lock` the backup command and every changing phase hold |
 
@@ -588,7 +571,7 @@ To change it, rerun `make configure` with the same `HOST_ID` and an explicit `HT
 
 ### Logs
 
-Every container logs to stdout and stderr, which the infrastructure's Docker logging policy collects and bounds; nothing writes log files.
+The infrastructure's Docker logging policy collects and bounds container stdout and stderr.
 `make logs` follows the active release and `docker compose -p comses-catalog -f "$COMPOSE" logs <service>` reads one service.
 A release or rollback recreates the containers and discards their logs; a failed activation first keeps a copy of the candidate's logs in `docker/deploy/reports/`.
 

@@ -2306,32 +2306,53 @@ class ControllerTestCase(unittest.TestCase):
             self.assertEqual(count.call_args.args[-1], candidate["restore_temporary_database"])
             sql.assert_not_called()
 
-    def test_restore_finishes_a_swap_interrupted_between_its_two_renames(self) -> None:
-        dump, counts = self.restore_reconcile_fixture()
-        existing = {"comses_catalog_before_x", "comses_catalog_restore_x"}
-        sql: list[str] = []
+    def test_restore_retries_after_losing_the_first_rename_response(self) -> None:
+        self.provision()
+        self.write_candidate(restore_status="pending")
+        dump = Path(self.temporary.name) / "catalog.dump"
+        dump.write_bytes(b"fixture")
+        target = "comses_catalog"
+        existing = {target}
+        counts = {"citation_publication": 5, "primary_publication": 2}
 
         def psql(compose_file: Path, user: str, database: str, statement: str) -> str:
-            sql.append(statement)
-            if "pg_database" in statement:
-                name = statement.split("'")[1]
-                return "1" if name in existing else "0"
-            if "RENAME TO" in statement:
-                existing.discard("comses_catalog_restore_x")
-                existing.add("comses_catalog")
-            return ""
+            if statement.startswith("CREATE DATABASE"):
+                existing.add(statement.split('"')[1])
+            elif statement.startswith("ALTER DATABASE"):
+                source, destination = statement.split('"')[1::2]
+                existing.remove(source)
+                existing.add(destination)
+                if source == target:
+                    raise catalogctl.CatalogError("lost rename response")
+            elif statement.startswith("DROP DATABASE"):
+                existing.discard(statement.split('"')[1])
+            elif "pg_database" in statement:
+                return "1" if statement.split("'")[1] in existing else "0"
+            return "0"
 
         with (
             mock.patch.object(self.controller, "compose"),
-            mock.patch.object(self.controller, "db_identity", return_value=("catalog", "comses_catalog")),
-            mock.patch.object(self.controller, "database_counts", return_value=counts),
+            mock.patch.object(self.controller, "db_identity", return_value=("catalog", target)),
+            mock.patch.object(
+                self.controller, "database_counts", side_effect=[{"citation_publication": 0}, counts, counts]
+            ),
+            mock.patch.object(self.controller, "postgres_versions", return_value={}),
+            mock.patch.object(self.controller.runner, "from_file") as load,
             mock.patch.object(self.controller, "psql", side_effect=psql),
         ):
-            result = self.controller.restore(dump, "comses_catalog")
+            with self.assertRaisesRegex(catalogctl.CatalogError, "lost rename response"):
+                self.controller.restore(dump, target)
+            candidate = self.controller.candidate_state()
+            self.assertEqual(
+                existing, {candidate["restore_temporary_database"], candidate["restore_retained_database"]}
+            )
+            self.controller.candidate_retry(confirmed=True)
+            result = self.controller.restore(dump, target)
 
+        load.assert_called_once()
         self.assertTrue(result["already"])
-        self.assertIn('ALTER DATABASE "comses_catalog_restore_x" RENAME TO "comses_catalog";', sql)
-        self.assertEqual(catalogctl.require_json(self.layout.candidate)["restore_status"], "succeeded")
+        self.assertEqual(existing, {target, candidate["restore_retained_database"]})
+        self.assertEqual(self.controller.candidate_state()["restore_status"], "succeeded")
 
     def test_restore_drops_a_populated_copy_whose_swap_never_started_and_starts_over(self) -> None:
         dump, _counts = self.restore_reconcile_fixture()

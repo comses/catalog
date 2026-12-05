@@ -78,7 +78,7 @@ Validate each failure path in turn, and restore a clean state before the next on
 ## 4. Production cutover rehearsal
 
 Before production is cut over, set staging up like production (the single-host stack at production's commit, restored from a production dump) and run runbook Section 8 against it with the manifest intended for production.
-Run it twice: once through the fallback, which must bring the old stack back serving, and once to acceptance.
+Confirm the legacy containers are removed and both publication counts in the archive release report match the frozen source before retiring the legacy data.
 Then reboot the staging VM and confirm that only the new stack starts, only the scheduler mounts `/srv/backups/comses_model_catalog` directly at `/shared/backups`, and `make validate` passes once the healthchecks settle (nginx answers 502 for a few minutes while Elasticsearch starts).
 Record the downtime from the write freeze to a passing `make validate`.
 

@@ -55,7 +55,7 @@ The setup commands (`storage-prepare`, `configure`) and the read-only ones (`sto
 | `backup`, `backup-status` | runs the application's `backup_database` command and verifies its receipt from the host, or re-verifies the latest receipt and marker and reports their age |
 | `restore` | fresh host only: restores a dump into a temporary database and swaps it in |
 | `drain` | stops the scheduler, then Django |
-| `migrate` | requires drained writers or a fresh restore and a recent backup; records the plan; reports whether a failure changed the database |
+| `migrate` | requires drained writers and a verified pre-migration backup on an active host, or a successful restore on a fresh host; records the plan; reports whether a failure changed the database |
 | `rebuild` | new search generations, count validation, atomic alias switch, visualization cache |
 | `activate` | refuses while another stack publishes the HTTP port, switches search to the validated generations, starts the candidate, waits for the healthchecks and requests a page through nginx, publishes state through a journal |
 | `validate` | service health, running images and commit against the manifest, pending migrations, search, HTTP |
@@ -76,7 +76,7 @@ CATALOG_HTTP_BIND=<address>:<port>, 127.0.0.1:80 unless HTTP_BIND is given
 ```
 
 Secrets are owner-only under `docker/secrets`; state, release bundles, the runtime directory, shared files, receipts, and reports live under `docker/deploy`.
-Backups live in `/srv/backups/comses_model_catalog`, the infrastructure's collaborative root for this workload (`debian:operators 2775`), which Compose mounts directly into Django and the scheduler at `/shared/backups`; the application writes its verified dumps, receipts, and the `last-successful-backup` marker there under the `.backup.lock` that every changing phase also holds.
+Backups live in `/srv/backups/comses_model_catalog`, the infrastructure's collaborative root for this workload (`debian:operators 2775`), which only the scheduler service mounts at `/shared/backups`; the application writes its verified dumps, receipts, and the `last-successful-backup` marker there under the `.backup.lock` that every changing phase also holds.
 No host command runs as root (processes inside the containers do, as the images define): the infrastructure owns the `/srv` mount, the backups directory, and the `vm.max_map_count` setting, and `storage-preflight` only verifies them.
 Containers log to stdout and stderr under the infrastructure's bounded Docker logging policy; no file logs, so no log binding or rotation rule.
 Hosts use Compose project `comses-catalog`, as the infrastructure declares; local development keeps `catalog`.
@@ -105,7 +105,7 @@ A candidate for the active release is a no-op, and one for the rollback release 
 ## Recovery
 
 If activation fails before the new runtime is verified and the release applied migrations, the candidate's writers are stopped and the site stays down, because the previous release may not match the schema and `start` refuses it for the same reason.
-Otherwise the previous runtime is restarted and checked before recovery is reported.
+If an existing installation applied no migrations, recovery restarts and checks its previous runtime. A first installation has no previous runtime and stays down until activation succeeds.
 Once the new runtime is verified, the journal carries the new release and nothing reverts it: an interruption while the state files are published is finished by `recover`, not undone.
 A failure that cannot be settled keeps the journal and blocks further changes.
 Rollback rebuilds the previous release's search before restarting it and toggles when repeated.
@@ -118,8 +118,7 @@ Catalog's off-host backup delivery and infrastructure recovery orchestration rem
 
 ## Production cutover
 
-Production first runs the single-host stack that `main` deployed before this process, so it moves over once, following the CoMSES legacy migration runbook: a staging rehearsal until it is repeatable, a written go/no-go, a write freeze, a final verified dump restored into the new stack, and the old stack kept stopped and intact for the rollback period.
-The new stack runs beside the old one under its own Compose project, so the fallback only stops the new stack, checks the old commit out, and starts the old containers again.
+After a staging rehearsal and production approval, freeze the single-host stack and verify its final dump before replacing its containers. Retire the old database storage after the archive is accepted and its total and primary publication counts match the frozen source.
 The procedure is Section 8 of the runbook.
 
 ## Reuse by another application
