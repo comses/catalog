@@ -133,7 +133,24 @@ RELEASE_COMMIT="$(gh pr view "$CATALOG_PR_URL" --repo comses/catalog --json merg
 
 ## 3. Get the release manifest
 
-For a manual deployment, wait for the `CoMSES Docker CI` run of that commit, then download and check its manifest with ORAS:
+### Configure private GHCR access
+
+The `ghcr.io/comses/catalog` package is private. Its image and companion manifest share the same package permissions. Obtain a registry credential with package read access from your deployment operator. Run the login as the account that runs `make deploy`. Set `GITHUB_USERNAME` to the username associated with the credential and enter the credential at the password prompt.
+
+```sh
+docker login ghcr.io --username "$GITHUB_USERNAME"
+```
+
+ORAS reuses Docker's login and any configured credential helper. Run both clients as the same user with the same Docker configuration directory. Verify access to the image and its companion manifest using the full commit SHA of a published build. Use `$HOME/.local/bin/oras` if the deploy command bootstrapped ORAS outside `PATH`. [ORAS authentication and credential helpers](https://oras.land/docs/how_to_guides/authentication/)
+
+```sh
+docker manifest inspect "ghcr.io/comses/catalog:sha-${RELEASE_COMMIT}" >/dev/null &&
+oras resolve "ghcr.io/comses/catalog:manifest-sha-${RELEASE_COMMIT}"
+```
+
+### Download the manifest manually
+
+For a manual deployment, configure GHCR read access for Docker and ORAS on the workstation with a workstation credential. Wait for the `CoMSES Docker CI` run of that commit, then download and check its manifest with ORAS:
 
 ```sh
 mkdir -p "$PWD/private/release-manifests"
@@ -144,8 +161,7 @@ python3 scripts/release_manifest.py check "$MANIFEST" --revision "$RELEASE_COMMI
 sha256sum "$MANIFEST"
 ```
 
-The tag workflow promotes this GHCR manifest to a GitHub Release asset.
-After the first official publication an organization owner makes the `ghcr.io/comses/catalog` package public. The image and manifest share that package's visibility, so hosts can pull both anonymously.
+The tag workflow promotes this GHCR manifest to a GitHub Release asset. The asset on a published GitHub Release in the public Catalog repository is publicly downloadable.
 
 ### Install the host release selector
 
@@ -167,7 +183,7 @@ The installed selector fetches main before each checkout and accepts only revisi
 
 ### Deploy on a managed host
 
-Run on the target host from a checkout containing `make deploy`. The command looks for ORAS on `PATH` and then in `~/.local/bin`. If both locations lack an executable on Linux amd64 or arm64, it downloads ORAS 1.4.0 from its official release, verifies the archive's SHA-256, and installs the binary in `~/.local/bin` for immediate use. On other platforms, install ORAS on `PATH` first. [ORAS installation guide](https://oras.land/docs/installation)
+Run on the target host from a checkout containing `make deploy` after configuring [private GHCR access](#configure-private-ghcr-access). The command looks for ORAS on `PATH` and then in `~/.local/bin`. If both locations lack an executable on Linux amd64 or arm64, it downloads ORAS 1.4.0 from its official release, verifies the archive's SHA-256, and installs the binary in `~/.local/bin` for immediate use. On other platforms, install ORAS on `PATH` first. [ORAS installation guide](https://oras.land/docs/installation)
 
 If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
 
@@ -177,7 +193,7 @@ After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Cat
 make deploy TARGET=staging RELEASE="sha-${RELEASE_COMMIT}"
 ```
 
-Staging pulls the companion manifest from public GHCR. For older staging builds without a companion manifest, use a previously saved manifest or an unexpired historical Actions copy and run the manual phases below. Production takes the approved final GitHub Release tag as described in [Release to production](#6-release-to-production).
+Staging pulls the companion manifest from private GHCR. For older staging builds without a companion manifest, use a previously saved manifest or an unexpired historical Actions copy and run the manual phases below. Production takes the approved final GitHub Release tag as described in [Release to production](#6-release-to-production).
 
 Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. It prepares and backs up the active installation, drains it, applies migrations, rebuilds search and visualization data, activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). Finish the staging QA below before approving the manifest for production.
 
@@ -189,6 +205,8 @@ From the workstation, set `TARGET_SSH` to the staging or production host, then c
 scp "$MANIFEST" "${TARGET_SSH}:release-manifest.json" &&
 ssh "$TARGET_SSH"
 ```
+
+Configure [private GHCR access](#configure-private-ghcr-access) for the deploy account on the target host before preparing the release.
 
 On the host, check out the manifest's commit in the canonical checkout and run the phases in order:
 
