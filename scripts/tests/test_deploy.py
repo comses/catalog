@@ -56,6 +56,8 @@ class DeployTest(unittest.TestCase):
         self.selector = root / ".local/bin/catalog-checkout-archive"
         self.selector.parent.mkdir(parents=True)
         self.selector.touch(mode=0o700)
+        self.floor = REVISION
+        self.installed_floor = None
         self.phases = []
         self.active = False
         self.fail_phase = None
@@ -88,6 +90,14 @@ class DeployTest(unittest.TestCase):
             ref = f"refs/tags/{FINAL_TAG}^{{}}"
             self.assertEqual(args, ["git", "ls-remote", "--exit-code", "origin", ref])
             return f"{self.remote_revision}\t{ref}\n"
+        if args[:2] == ["git", "show"]:
+            self.assertEqual(args[2], "refs/remotes/origin/main:scripts/checkout-archive-release.sh")
+            return b"#!/usr/bin/env bash\n"
+        if args[:3] == ["git", "rev-parse", "--verify"]:
+            self.assertEqual(args[3:], ["--quiet", "refs/catalog/archive-floor"])
+            if self.floor is None:
+                raise subprocess.CalledProcessError(1, args)
+            return self.floor + "\n"
         self.assertEqual(args, ["git", "rev-parse", "HEAD"])
         return REVISION
 
@@ -99,6 +109,15 @@ class DeployTest(unittest.TestCase):
         return io.BytesIO(json.dumps(self.manifest).encode())
 
     def command(self, args, **kwargs):
+        if args[:2] == ["git", "fetch"]:
+            self.assertEqual(args[2:], ["origin", "+refs/heads/main:refs/remotes/origin/main"])
+            return
+        if args[0] == "bash":
+            self.assertEqual(args[1].read_bytes(), b"#!/usr/bin/env bash\n")
+            self.assertEqual(args[2], "--install")
+            self.installed_floor = args[3]
+            self.selector.touch(mode=0o700)
+            return
         if args[0] == "oras":
             self.assertEqual(
                 args,
@@ -143,6 +162,17 @@ class DeployTest(unittest.TestCase):
             self.phases, ["prepare", "backup", "drain", "migrate", "rebuild", "activate", "validate", "release-report"]
         )
         self.http.assert_not_called()
+        self.assertIsNone(self.installed_floor)
+
+    def test_bootstraps_missing_floor_and_reinstalls_a_missing_selector(self):
+        for floor, selector_exists in ((None, False), (None, True), ("a" * 40, False)):
+            with self.subTest(floor=floor, selector_exists=selector_exists):
+                self.floor = floor
+                self.installed_floor = None
+                if not selector_exists:
+                    self.selector.unlink()
+                self.deploy()
+                self.assertEqual(self.installed_floor, floor or REVISION)
 
     def test_production_uses_the_final_release_asset_and_the_same_phases(self):
         self.write_host("prod", "catalog.comses.net")

@@ -22,6 +22,8 @@ from catalogctl.manifest import load_manifest
 REPOSITORY = "comses/catalog"
 IMAGE_REPOSITORY = f"ghcr.io/{REPOSITORY}"
 FINAL_TAG_RE = re.compile(r"v[0-9]{4}\.[0-9]{2}(\.[0-9]{1,2})?")
+ARCHIVE_FLOOR_REF = "refs/catalog/archive-floor"
+ORIGIN_MAIN_REF = "refs/remotes/origin/main"
 
 
 def fetch_production_release(tag: str, path: Path) -> str:
@@ -85,6 +87,38 @@ def deployment_lock(path: Path):
         yield lock.fileno()
 
 
+def archive_selector(revision: str) -> Path:
+    selector = Path.home() / ".local/bin/catalog-checkout-archive"
+    try:
+        floor = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "--quiet", ARCHIVE_FLOOR_REF],
+            cwd=CANONICAL_CHECKOUT,
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        floor = None
+
+    if floor is None or not (selector.is_file() and os.access(selector, os.X_OK)):
+        install_floor = revision if floor is None else floor
+        subprocess.run(
+            ["git", "fetch", "origin", f"+refs/heads/main:{ORIGIN_MAIN_REF}"],
+            cwd=CANONICAL_CHECKOUT,
+            check=True,
+        )
+        script = subprocess.check_output(
+            ["git", "show", f"{ORIGIN_MAIN_REF}:scripts/checkout-archive-release.sh"],
+            cwd=CANONICAL_CHECKOUT,
+        )
+        with tempfile.TemporaryDirectory(prefix="catalog-selector-") as directory:
+            installer = Path(directory) / selector.name
+            installer.write_bytes(script)
+            subprocess.run(["bash", installer, "--install", install_floor], cwd=CANONICAL_CHECKOUT, check=True)
+        log(f"Installed archive release selector with floor {install_floor}")
+    return selector
+
+
 def phase(name: str, *arguments: str, lock_fd: int | None = None) -> None:
     environment = os.environ.copy()
     environment.pop("CATALOG_LOCK_FD", None)
@@ -125,16 +159,13 @@ def deploy(target: str, tag: str, destination: Path) -> None:
     controller = Controller(CANONICAL_CHECKOUT, layout)
     if controller.host().host_id != target:
         raise CatalogError(f"TARGET={target} does not match the configured host identity")
-    selector = Path.home() / ".local/bin/catalog-checkout-archive"
-    if not os.access(selector, os.X_OK):
-        raise CatalogError("install the archive release selector using the deployment runbook")
-
     manifest_path, revision, manifest_sha = resolve_release(target, tag, destination)
 
     with deployment_lock(layout.lock) as lock_fd:
         active = require_json(layout.active)
         if layout.journal.exists():
             raise CatalogError("an unfinished transaction journal exists; inspect make status and make recover")
+        selector = archive_selector(revision)
         subprocess.run([selector, manifest_path], cwd=CANONICAL_CHECKOUT, check=True)
         phase("prepare", f"MANIFEST={manifest_path}", lock_fd=lock_fd)
         if active.get("manifest_sha256") == manifest_sha:

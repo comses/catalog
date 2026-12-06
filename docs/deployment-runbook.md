@@ -149,7 +149,7 @@ After the first official publication an organization owner makes the `ghcr.io/co
 
 ### Install the host release selector
 
-On each host, set `ARCHIVE_FLOOR` to the approved full commit ID of the earliest eligible archive release. From the canonical repository, install the selector from the fetched main branch. The selector is installed outside the checkout and can be refreshed with the same floor, including after an interrupted installation.
+For manual deployment and cutover, set `ARCHIVE_FLOOR` to the approved full commit ID of the earliest eligible archive release. From the canonical repository, install the selector from the fetched main branch. The selector is installed outside the checkout and can be refreshed with the same floor, including after an interrupted installation.
 
 ```sh
 (
@@ -167,7 +167,9 @@ The installed selector fetches main before each checkout and accepts only revisi
 
 ### Deploy on a managed host
 
-Run on the target host from a checkout containing `make deploy`. Install [ORAS 1.4](https://oras.land/docs/installation) and the archive selector first. After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit from the package's `sha-…` tag:
+Run on the target host from a checkout containing `make deploy` with [ORAS 1.4](https://oras.land/docs/installation) installed. If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
+
+After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit from the package's `sha-…` tag:
 
 ```sh
 make deploy TARGET=staging RELEASE="sha-${RELEASE_COMMIT}"
