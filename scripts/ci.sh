@@ -76,6 +76,14 @@ assert {secret["source"] for secret in web["secrets"]} == {"catalog_archive_conf
 assert all(mount["type"] == "volume" for mount in web["volumes"])
 assert {service for service, spec in services.items() if spec.get("ports")} == {"nginx"}
 assert any(mount["target"] == "/shared/backups" for mount in services["scheduler"]["volumes"])
+assert {name for name, service in services.items() if service.get("logging", {}).get("driver") == "syslog"} == {
+    "django", "nginx"
+}
+for name in ("django", "nginx"):
+    options = services[name]["logging"]["options"]
+    assert options["syslog-address"] == "unixgram:///run/catalog-logging/syslog"
+    assert options["tag"] == f"catalog-{name}"
+    assert options["mode"] == "non-blocking"
 PYTHON
     done
 

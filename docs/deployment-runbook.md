@@ -356,6 +356,8 @@ make prepare MANIFEST="$MANIFEST"
 
 `storage-preflight` fails until the infrastructure has converged the host with Catalog's backups directory and kernel setting; that convergence belongs before the window.
 
+Before the downtime window, converge the host logging configuration and verify the deploy account can write to `/srv/logs/comses_model_catalog/cutover`.
+
 `IMPORT_CONFIG` copies the old `deploy/conf/config.ini` values for every key of the new template except the database section, so the audit account, Sentry settings and the maintenance Django signing key carry over while the new database gets a new password.
 The result lists only the imported key names.
 
@@ -392,13 +394,16 @@ Keep the dump, its checksum and the sibling `.counts` file together. If this blo
 
 ### Restore, migrate, rebuild, and switch
 
-Run the long phases in their own session, so a dropped SSH connection cannot interrupt them; after a disconnect, reconnect and follow `$HOME/cutover-<phase>.log` while `pgrep -af 'python3 -m catalogctl'` shows the phase running.
+Run the long phases in their own session so a dropped SSH connection cannot interrupt them. Each run writes logs to a new directory under `/srv/logs/comses_model_catalog/cutover`. After a disconnect, reconnect and follow the corresponding phase log in the printed directory while `pgrep -af 'python3 -m catalogctl'` shows the phase running.
 
 ```sh
+CUTOVER_LOG_DIR="$(mktemp -d /srv/logs/comses_model_catalog/cutover/run.XXXXXX)" || exit 1
+printf 'Cutover logs are in %s\n' "$CUTOVER_LOG_DIR"
 run_phase() {
-  setsid -w nohup make "$@" > "$HOME/cutover-$1.log" 2>&1 < /dev/null
+  local log_file="$CUTOVER_LOG_DIR/$1.log" phase_rc
+  setsid -w nohup make "$@" >> "$log_file" 2>&1 < /dev/null
   phase_rc=$?
-  tail -n 30 "$HOME/cutover-$1.log"
+  tail -n 30 "$log_file"
   return "$phase_rc"
 }
 run_phase restore DUMP="$DUMP" CONFIRM=comses_catalog &&
@@ -580,9 +585,25 @@ To change it, rerun `make configure` with the same `HOST_ID` and an explicit `HT
 
 ### Logs
 
-The infrastructure's Docker logging policy collects and bounds container stdout and stderr.
-`make logs` follows the active release and `docker compose -p comses-catalog -f "$COMPOSE" logs <service>` reads one service.
-A release or rollback recreates the containers and discards their logs; a failed activation first keeps a copy of the candidate's logs in `docker/deploy/reports/`.
+Before the first release with file logging, converge the target host's
+container-host role. Check that `catalog-logging.service` is active and
+`/run/catalog-logging/syslog` is a socket. Use the same receiver configuration
+on disposable hosts running staging or production Compose.
+
+On staging and production, Docker forwards Django and Gunicorn output to
+`/srv/logs/comses_model_catalog/app/django.log` and nginx output to
+`/srv/logs/comses_model_catalog/app/nginx.log` through the local Catalog syslog
+receiver. Logrotate runs daily and keeps up to 14 archives per stream. It
+checks the 50 MiB threshold when it runs and removes archives over 14 days
+old when rotating. It compresses archives after one rotation and signals the
+receiver to reopen the current files. An operator with permission to read the
+files can follow them with `tail -F`.
+
+Docker's bounded local cache keeps `make logs` and
+`docker compose -p comses-catalog -f "$COMPOSE" logs <service>` available for
+the current containers. The app log files persist across container replacement.
+The other services use the host's default Docker log driver. A failed
+activation keeps a diagnostic snapshot in `docker/deploy/reports/`.
 
 ### Backups and scheduler
 

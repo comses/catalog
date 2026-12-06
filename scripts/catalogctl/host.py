@@ -239,6 +239,10 @@ class HostOperations(ControllerBase):
     def host_check(self) -> dict[str, Any]:
         host = self.host()
         self.storage_preflight()
+        if self.layout.system and not Path("/run/catalog-logging/syslog").is_socket():
+            raise CatalogError(
+                "Catalog log receiver is unavailable. Converge the host and check catalog-logging.service."
+            )
         # extraction filters were backported, so test the feature, not the version
         if sys.version_info < (3, 10) or not hasattr(tarfile, "data_filter"):
             raise CatalogError("Python 3.12 or newer is required (3.10.12+ and 3.11.4+ also work)")
