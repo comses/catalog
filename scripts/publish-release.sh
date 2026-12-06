@@ -83,3 +83,9 @@ else
         gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
     fi
 fi
+
+# Verify the public asset after creation, upload, or draft publication.
+gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+    --pattern release-manifest.json --dir "${temporary}/published"
+cmp release-manifest.json "${temporary}/published/release-manifest.json" \
+    || die "published release ${TAG} has a different manifest"

@@ -53,8 +53,9 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to omit recorded fo
 ## Deployment
 
 Staging and production are independent installations on separate Docker hosts, each with its own database and backups.
-CI publishes each application image once with a release manifest, and both hosts deploy that manifest through explicit phases.
-Hosts accept only image digests, never tags.
+CI publishes the image and its companion manifest to GHCR. On managed staging, `make deploy TARGET=staging RELEASE=sha-<commit>` selects that build for QA.
+After staging approval, push an annotated version tag. CI promotes the image digest and verifies that the published GitHub Release manifest matches the GHCR copy byte-for-byte.
+On managed production, `make deploy TARGET=prod RELEASE=<version-tag>` deploys the digest pinned in that manifest.
 
 Follow [the release and deployment runbook](docs/deployment-runbook.md) for regular releases, first deployments, rollback, and recovery.
 Use [the deployment acceptance guide](docs/deployment-acceptance-testing.md) only to validate the release machinery on personal forks and disposable hosts.

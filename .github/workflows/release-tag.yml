@@ -8,7 +8,6 @@ on:
       - 'v[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]'
 
 permissions:
-  actions: read
   contents: write
   packages: write
 
@@ -42,22 +41,27 @@ jobs:
           git merge-base --is-ancestor "${revision}" origin/main
           echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
 
+      - name: Install ORAS
+        uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+        with:
+          version: '1.4.0'
+
       - name: Log in to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
-      - name: Fetch the release manifest of the tested build
+      - name: Verify the GHCR manifest against the tagged commit and tested image
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REVISION: ${{ steps.release.outputs.revision }}
         run: |
-          run_id="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow docker-build.yml --branch main \
-            --commit "${REVISION}" --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-          test -n "${run_id}" || { echo "ERROR: no successful main build for ${REVISION}" >&2; exit 1; }
-          gh run download "${run_id}" --repo "${GITHUB_REPOSITORY}" \
-            --name "catalog-release-manifest-${REVISION}" --dir .
+          image_name="ghcr.io/${GITHUB_REPOSITORY,,}"
+          manifest_dir="$(mktemp -d)"
+          oras pull --output "${manifest_dir}" "${image_name}:manifest-sha-${REVISION}"
+          cp "${manifest_dir}/release-manifest.json" release-manifest.json
           python3 scripts/release_manifest.py check release-manifest.json --revision "${REVISION}"
+          tested_image="$(oras resolve --full-reference "${image_name}:sha-${REVISION}")"
+          jq -e --arg tested "${tested_image}" '.image == $tested' release-manifest.json
 
       - name: Promote tested image and publish GitHub Release
         env:

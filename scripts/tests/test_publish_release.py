@@ -30,7 +30,9 @@ if tool == "gh" and args[0] == "api":
     print(metadata)
 elif tool == "gh" and args[:2] == ["release", "download"]:
     destination = Path(args[args.index("--dir") + 1]) / "release-manifest.json"
-    destination.write_text(os.environ["EXISTING_MANIFEST"])
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(os.environ.get("PUBLISHED_MANIFEST", os.environ["EXISTING_MANIFEST"])
+                           if destination.parent.name == "published" else os.environ["EXISTING_MANIFEST"])
 elif tool == "docker" and args[:3] == ["buildx", "imagetools", "inspect"]:
     promoted = Path(os.environ["CALL_LOG"] + ".promoted")
     digest = os.environ["PROMOTED_DIGEST"] if promoted.exists() else os.environ["ALIAS_DIGEST"]
@@ -97,7 +99,7 @@ class PublishReleaseTestCase(unittest.TestCase):
         result, calls = self.run_publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            [call[:4] for call in calls[1:-1]],
+            [call[:4] for call in calls[1:-2]],
             [
                 ["docker", "buildx", "imagetools", "inspect"],
                 ["docker", "buildx", "imagetools", "create"],
@@ -107,9 +109,17 @@ class PublishReleaseTestCase(unittest.TestCase):
         self.assertIn("ghcr.io/comses/catalog:v2026.11", calls[2])
         self.assertIn("--prefer-index=false", calls[2])
         self.assertEqual(calls[2][-1], f"ghcr.io/comses/catalog@{DIGEST}")
-        self.assertEqual(calls[-1][:3], ["gh", "release", "create"])
-        self.assertIn("--verify-tag", calls[-1])
-        self.assertIn("release-manifest.json#Release manifest", calls[-1])
+        self.assertEqual(calls[-2][:3], ["gh", "release", "create"])
+        self.assertIn("--verify-tag", calls[-2])
+        self.assertIn("release-manifest.json#Release manifest", calls[-2])
+
+    def test_published_asset_must_match_byte_for_byte(self) -> None:
+        for metadata in ("HTTP 404", "true\tfalse\t0\tfalse", "false\tfalse\t1\ttrue"):
+            with self.subTest(metadata=metadata):
+                result, calls = self.run_publish(RELEASE_METADATA=metadata, PUBLISHED_MANIFEST=MANIFEST + "\n")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("different manifest", result.stderr)
+                self.assertEqual(calls[-1][:3], ["gh", "release", "download"])
 
     def test_identical_published_release_is_a_noop(self) -> None:
         result, calls = self.run_publish(RELEASE_METADATA="false\tfalse\t1\ttrue", ALIAS_DIGEST=DIGEST)
@@ -120,14 +130,14 @@ class PublishReleaseTestCase(unittest.TestCase):
     def test_draft_with_matching_asset_is_published(self) -> None:
         result, calls = self.run_publish(RELEASE_METADATA="true\tfalse\t1\tfalse", ALIAS_DIGEST=DIGEST)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls[-1][:3], ["gh", "release", "edit"])
-        self.assertIn("--draft=false", calls[-1])
+        self.assertEqual(calls[-2][:3], ["gh", "release", "edit"])
+        self.assertIn("--draft=false", calls[-2])
 
     def test_interrupted_draft_uploads_missing_asset_before_publication(self) -> None:
         result, calls = self.run_publish(RELEASE_METADATA="true\tfalse\t0\tfalse", ALIAS_DIGEST=DIGEST)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            [call[:3] for call in calls[-2:]],
+            [call[:3] for call in calls[-3:-1]],
             [["gh", "release", "upload"], ["gh", "release", "edit"]],
         )
 

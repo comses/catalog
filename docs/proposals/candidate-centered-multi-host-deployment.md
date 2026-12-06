@@ -36,7 +36,7 @@ The JSON phase results and inherited backup-lock protocol provide integration po
 
 `scripts/release_manifest.py` writes `release-manifest.json` (schema 2, kind `catalog-release`) in CI after the image is published or found already published:
 the Catalog and Citation commits, the application image digest, the support image digests rendered for staging and production, the search backend, the base image, Python and key package versions read from the image, the `uv.lock` hash, and the CI run and build time.
-The release-tag workflow attaches the same file to the GitHub Release, so tagged releases and urgent fixes share one format.
+The release-tag workflow pulls the companion manifest from GHCR, checks the commit and image digest, and attaches the file to the GitHub Release. It downloads the published asset and compares it byte-for-byte with the GHCR copy.
 The controller validates the schema, requires the checkout's `HEAD` to equal the manifest's commit, the image labels to match both commits, and the rendered support images to equal the manifest's.
 
 ## Phases

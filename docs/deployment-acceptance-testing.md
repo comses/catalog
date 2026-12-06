@@ -30,7 +30,7 @@ export CATALOG_SOURCE_REMOTE=fork
 test "$SOURCE_OWNER" != comses
 ```
 
-Push the tested branch and open a fork pull request; its run must test without publishing (the publish and upload steps are skipped).
+Push the tested branch and open a fork pull request; verify its run tests the changes and skips GHCR publication.
 Then fast-forward the fork's `main` to the tested commit and wait for its CI run. Follow runbook Section 3 with `ghcr.io/${SOURCE_OWNER}/catalog` and the fork commit. If the fork's package is private, authenticate ORAS and Docker to GHCR first.
 
 After the first fork publication, make the fork package public once:
@@ -41,6 +41,8 @@ docker manifest inspect "$(python3 -c 'import json, sys; print(json.load(open(sy
 ```
 
 Re-run the fork `main` run once and confirm the image digest and downloaded manifest checksum are unchanged.
+
+After staging QA, push an unused annotated release tag for the approved commit to the fork. Confirm that `Publish final release` succeeds and that the fork's GitHub Release contains `release-manifest.json`. Re-run the tag workflow and confirm it verifies the existing asset and image digest.
 
 ## 2. First deployment
 
