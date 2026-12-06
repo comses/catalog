@@ -85,21 +85,26 @@ def fetch_production_release(tag: str, path: Path) -> str:
     with urlopen(asset_url, timeout=30) as response:
         path.write_bytes(response.read())
 
-    # GitHub's target_commitish can be a branch name. Resolve the annotated tag itself.
-    ref = f"refs/tags/{tag}^{{}}"
+    # GitHub's target_commitish can be a branch name. Resolve the tag itself.
+    ref = f"refs/tags/{tag}"
+    peeled_ref = f"{ref}^{{}}"
     result = subprocess.check_output(
-        ["git", "ls-remote", "--exit-code", "origin", ref], cwd=CANONICAL_CHECKOUT, text=True
+        ["git", "ls-remote", "--exit-code", "origin", ref, peeled_ref], cwd=CANONICAL_CHECKOUT, text=True
     )
-    revision, _, returned_ref = result.strip().partition("\t")
-    if returned_ref != ref or not REVISION_RE.fullmatch(revision):
-        raise CatalogError(f"could not resolve the annotated Catalog release tag {tag}")
+    revisions = {}
+    for line in result.splitlines():
+        revision, _, returned_ref = line.partition("\t")
+        revisions[returned_ref] = revision
+    revision = revisions.get(peeled_ref, revisions.get(ref, ""))
+    if not REVISION_RE.fullmatch(revision):
+        raise CatalogError(f"could not resolve the Catalog release tag {tag}")
     return revision
 
 
-def resolve_release(target: str, tag: str, directory: Path) -> tuple[Path, str, str]:
+def resolve_release(tag: str, directory: Path) -> tuple[Path, str, str]:
     oras = oras_executable()
     path = directory / "release-manifest.json"
-    if target == "staging":
+    if tag.startswith("sha-"):
         revision = tag.removeprefix("sha-")
         subprocess.run(
             [oras, "pull", "--output", str(directory), f"{IMAGE_REPOSITORY}:manifest-{tag}"],
@@ -186,13 +191,18 @@ def finish_deploy(lock_fd: int) -> None:
         phase(name, lock_fd=lock_fd)
 
 
-def deploy(target: str, tag: str, destination: Path) -> None:
+def deploy(target: str, tag: str, destination: Path, *, emergency: bool = False) -> None:
     if target not in {"staging", "prod"}:
         raise CatalogError("set TARGET=staging or TARGET=prod")
-    if target == "staging" and not (tag.startswith("sha-") and REVISION_RE.fullmatch(tag[4:])):
+    build_tag = tag.startswith("sha-") and REVISION_RE.fullmatch(tag[4:])
+    if emergency and (target != "prod" or not build_tag):
+        raise CatalogError("EMERGENCY=1 requires TARGET=prod RELEASE=sha-<full 40-character lowercase Git commit>")
+    if target == "staging" and not build_tag:
         raise CatalogError("staging requires RELEASE=sha-<full 40-character lowercase Git commit>")
-    if target == "prod" and not FINAL_TAG_RE.fullmatch(tag):
-        raise CatalogError("production requires an approved RELEASE=vYYYY.MM or RELEASE=vYYYY.MM.N")
+    if target == "prod" and not emergency and not FINAL_TAG_RE.fullmatch(tag):
+        raise CatalogError(
+            "production requires an approved RELEASE=vYYYY.MM or RELEASE=vYYYY.MM.N, or EMERGENCY=1 with a build SHA"
+        )
 
     layout = Layout.from_environment()
     if not layout.active.is_file():
@@ -202,7 +212,9 @@ def deploy(target: str, tag: str, destination: Path) -> None:
     controller = Controller(CANONICAL_CHECKOUT, layout)
     if controller.host().host_id != target:
         raise CatalogError(f"TARGET={target} does not match the configured host identity")
-    manifest_path, revision, manifest_sha = resolve_release(target, tag, destination)
+    if emergency:
+        log(f"Emergency production deployment of {tag}")
+    manifest_path, revision, manifest_sha = resolve_release(tag, destination)
 
     with deployment_lock(layout.lock) as lock_fd:
         active = require_json(layout.active)
@@ -240,7 +252,12 @@ def deploy(target: str, tag: str, destination: Path) -> None:
 def main() -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="catalog-deploy-") as directory:
-            deploy(os.environ.get("TARGET", ""), os.environ.get("RELEASE", ""), Path(directory))
+            deploy(
+                os.environ.get("TARGET", ""),
+                os.environ.get("RELEASE", ""),
+                Path(directory),
+                emergency=os.environ.get("EMERGENCY") == "1",
+            )
     except (CatalogError, OSError, ValueError, subprocess.CalledProcessError) as error:
         log(f"ERROR: {error}")
         return 1

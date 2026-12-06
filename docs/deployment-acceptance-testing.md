@@ -42,7 +42,7 @@ docker manifest inspect "$(python3 -c 'import json, sys; print(json.load(open(sy
 
 Re-run the fork `main` run once and confirm the image digest and downloaded manifest checksum are unchanged.
 
-After staging QA, push an unused annotated release tag for the approved commit to the fork. Confirm that `Publish final release` succeeds and that the fork's GitHub Release contains `release-manifest.json`. Re-run the tag workflow and confirm it verifies the existing asset and image digest.
+After staging QA, publish a final release for the approved commit in the fork. Confirm that `Publish final release` succeeds and that the fork's GitHub Release contains `release-manifest.json`. Re-run the release workflow and confirm it verifies the existing asset and image digest.
 
 ## 2. First deployment
 

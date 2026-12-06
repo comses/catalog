@@ -54,7 +54,7 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to omit recorded fo
 
 Staging and production are independent installations on separate Docker hosts, each with its own database and backups.
 CI publishes the image and its companion manifest to GHCR. On managed staging, `make deploy TARGET=staging RELEASE=sha-<commit>` selects that build for QA.
-After staging approval, push an annotated version tag. CI promotes the image digest and verifies that the published GitHub Release manifest matches the GHCR copy byte-for-byte.
+Publish a final GitHub Release for the staging-approved commit. Publication approves production promotion. CI promotes the image digest and verifies that the published manifest matches the GHCR copy byte-for-byte.
 On managed production, `make deploy TARGET=prod RELEASE=<version-tag>` deploys the digest pinned in that manifest.
 
 Follow [the release and deployment runbook](docs/deployment-runbook.md) for regular releases, first deployments, rollback, and recovery.

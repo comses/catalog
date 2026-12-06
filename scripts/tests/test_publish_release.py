@@ -46,7 +46,7 @@ elif tool == "docker" and args[:3] == ["buildx", "imagetools", "inspect"]:
 elif tool == "docker" and args[:3] == ["buildx", "imagetools", "create"]:
     Path(os.environ["CALL_LOG"] + ".promoted").touch()
     sys.exit(int(os.environ["PROMOTION_STATUS"]))
-elif tool == "gh" and args[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"]):
+elif tool == "gh" and args[:2] == ["release", "upload"]:
     pass
 else:
     raise RuntimeError("unexpected call: " + repr([tool, *args]))
@@ -72,7 +72,7 @@ class PublishReleaseTestCase(unittest.TestCase):
                 "CALL_LOG": str(log),
                 "GITHUB_REPOSITORY": "CoMSES/Catalog",
                 "TAG": "v2026.11",
-                "RELEASE_METADATA": "HTTP 404",
+                "RELEASE_METADATA": "false\tfalse\t0\tfalse",
                 "EXISTING_MANIFEST": MANIFEST,
                 "ALIAS_DIGEST": "missing",
                 "PROMOTED_DIGEST": DIGEST,
@@ -95,7 +95,7 @@ class PublishReleaseTestCase(unittest.TestCase):
             self.assertNotEqual(call[:4], ["docker", "buildx", "imagetools", "create"])
             self.assertNotIn(call[:3], [["gh", "release", verb] for verb in ("create", "upload", "edit")])
 
-    def test_new_release_promotes_before_creating_release_with_asset(self) -> None:
+    def test_published_release_promotes_before_uploading_asset(self) -> None:
         result, calls = self.run_publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -109,12 +109,11 @@ class PublishReleaseTestCase(unittest.TestCase):
         self.assertIn("ghcr.io/comses/catalog:v2026.11", calls[2])
         self.assertIn("--prefer-index=false", calls[2])
         self.assertEqual(calls[2][-1], f"ghcr.io/comses/catalog@{DIGEST}")
-        self.assertEqual(calls[-2][:3], ["gh", "release", "create"])
-        self.assertIn("--verify-tag", calls[-2])
+        self.assertEqual(calls[-2][:3], ["gh", "release", "upload"])
         self.assertIn("release-manifest.json#Release manifest", calls[-2])
 
     def test_published_asset_must_match_byte_for_byte(self) -> None:
-        for metadata in ("HTTP 404", "true\tfalse\t0\tfalse", "false\tfalse\t1\ttrue"):
+        for metadata in ("false\tfalse\t0\tfalse", "false\tfalse\t1\ttrue"):
             with self.subTest(metadata=metadata):
                 result, calls = self.run_publish(RELEASE_METADATA=metadata, PUBLISHED_MANIFEST=MANIFEST + "\n")
                 self.assertNotEqual(result.returncode, 0)
@@ -127,20 +126,6 @@ class PublishReleaseTestCase(unittest.TestCase):
         self.assert_no_publication(calls)
         self.assertEqual(sum(call[:2] == ["gh", "api"] for call in calls), 1)
 
-    def test_draft_with_matching_asset_is_published(self) -> None:
-        result, calls = self.run_publish(RELEASE_METADATA="true\tfalse\t1\tfalse", ALIAS_DIGEST=DIGEST)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls[-2][:3], ["gh", "release", "edit"])
-        self.assertIn("--draft=false", calls[-2])
-
-    def test_interrupted_draft_uploads_missing_asset_before_publication(self) -> None:
-        result, calls = self.run_publish(RELEASE_METADATA="true\tfalse\t0\tfalse", ALIAS_DIGEST=DIGEST)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            [call[:3] for call in calls[-3:-1]],
-            [["gh", "release", "upload"], ["gh", "release", "edit"]],
-        )
-
     def test_conflicting_manifest_stops_before_alias_changes(self) -> None:
         result, calls = self.run_publish(RELEASE_METADATA="false\tfalse\t1\tfalse", EXISTING_MANIFEST="different")
         self.assertNotEqual(result.returncode, 0)
@@ -148,14 +133,19 @@ class PublishReleaseTestCase(unittest.TestCase):
         self.assert_no_publication(calls)
 
     def test_invalid_existing_releases_are_rejected_before_publication(self) -> None:
-        for metadata in ("false\ttrue\t1\tfalse", "true\tfalse\t2\tfalse", "false\tfalse\t0\ttrue"):
+        for metadata in (
+            "true\tfalse\t1\tfalse",
+            "false\ttrue\t1\tfalse",
+            "false\tfalse\t2\tfalse",
+            "false\tfalse\t0\ttrue",
+        ):
             with self.subTest(metadata=metadata):
                 result, calls = self.run_publish(RELEASE_METADATA=metadata)
                 self.assertNotEqual(result.returncode, 0)
                 self.assert_no_publication(calls)
 
-    def test_github_errors_are_not_treated_as_missing_releases(self) -> None:
-        for status in ("HTTP 403", "HTTP 500"):
+    def test_missing_or_inaccessible_releases_prevent_promotion(self) -> None:
+        for status in ("HTTP 404", "HTTP 403", "HTTP 500"):
             with self.subTest(status=status):
                 result, calls = self.run_publish(RELEASE_METADATA=status)
                 self.assertNotEqual(result.returncode, 0)

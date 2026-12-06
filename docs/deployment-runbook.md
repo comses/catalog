@@ -26,7 +26,7 @@ Stop at the first unexplained failure.
 
 1. Merge to `main`. CI tests the checkout, builds and checks the production image, and publishes it as `ghcr.io/comses/catalog:sha-<commit>` with a companion release manifest at `ghcr.io/comses/catalog:manifest-sha-<commit>`.
 2. Deploy that manifest to staging and complete QA.
-3. Push an annotated `vYYYY.MM` or `vYYYY.MM.N` tag. Wait for CI to promote the tested image digest and verify that the GitHub Release asset matches the GHCR manifest byte-for-byte.
+3. Publish a final GitHub Release for the staging-approved commit. Wait for CI to promote its image digest and verify the release manifest byte-for-byte.
 4. Deploy the staging-approved manifest to production.
 
 A release is identified by its manifest's SHA-256 and image digest.
@@ -161,7 +161,7 @@ python3 scripts/release_manifest.py check "$MANIFEST" --revision "$RELEASE_COMMI
 sha256sum "$MANIFEST"
 ```
 
-The tag workflow promotes this GHCR manifest to a GitHub Release asset. The asset on a published GitHub Release in the public Catalog repository is publicly downloadable.
+The release workflow promotes this GHCR manifest to a GitHub Release asset. The asset on a published GitHub Release in the public Catalog repository is publicly downloadable.
 
 ### Install the host release selector
 
@@ -245,18 +245,25 @@ Staging serves a `robots.txt` that disallows all crawlers.
 
 ## 5. Publish the final release
 
-After staging approval, set `RELEASE_COMMIT` on the workstation to the commit approved in the staging release report. Tag the approved commit:
+Publishing a final GitHub Release approves its tagged commit for production
+promotion. After staging QA, open **Releases → Draft a new release**, choose
+an unused `vYYYY.MM` or `vYYYY.MM.N` tag, and target the exact commit from the
+staging report. Choose `main` for a new tag only if its tip is that commit.
+If the approved commit is earlier on `main`, publish directly from the
+workstation with the version in `FINAL_TAG` and the approved SHA in
+`RELEASE_COMMIT`:
 
 ```sh
-FINAL_TAG="v$(date -u +%Y.%m)"
-git fetch origin main &&
-git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main &&
-git tag -a "$FINAL_TAG" "$RELEASE_COMMIT" -m "Catalog ${FINAL_TAG#v}" &&
-git push origin "refs/tags/${FINAL_TAG}"
+gh release create "$FINAL_TAG" --repo comses/catalog --target "$RELEASE_COMMIT" --generate-notes
 ```
 
-Choose an unused `vYYYY.MM` or `vYYYY.MM.N` tag.
-The `Publish final release` workflow pulls `manifest-sha-<commit>` from GHCR and checks its Catalog revision and image digest against the commit and its `sha-<commit>` image. It tags that digest with the release version, publishes the manifest on the GitHub Release, then downloads the published asset and compares it byte-for-byte with the GHCR copy. Wait for the workflow to pass before deploying to production.
+Click **Publish release** for the UI flow. The **Publish final release**
+workflow verifies the tag is on `main`, promotes the existing GHCR image digest
+and attaches `release-manifest.json`. It downloads the published asset and
+compares it byte-for-byte with the GHCR companion manifest. Wait for it to
+pass before deploying the release tag. If GitHub release immutability is
+enabled, attach the manifest fetched in Section 3 to the draft before
+publishing. [GitHub release publishing](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#creating-a-release)
 
 ## 6. Release to production
 
@@ -266,10 +273,23 @@ While production still runs the single-host stack, follow [Section 8](#8-cut-pro
 make deploy TARGET=prod RELEASE="$FINAL_TAG"
 ```
 
-The command downloads the asset from the published final GitHub Release. It checks the manifest revision against the annotated Git tag and the image digest against the GHCR version tag before starting any deployment phase. For a manual release, download the manifest from the verified final GitHub Release, copy it to production and run the phases in Section 4.
+The command downloads the asset from the published final GitHub Release. It checks the manifest revision against the Git tag and the image digest against the GHCR version tag before starting any deployment phase. For a manual release, download the manifest from the verified final GitHub Release, copy it to production and run the phases in Section 4.
 
 Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. No SMTP credentials are required.
 Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and a verified `latest_backup`. The `migrate` result identifies the pre-migration backup; a scheduled backup can become the latest by the time the report runs. Repeat the browser checks through `https://catalog.comses.net`.
+
+### Emergency deployment by build SHA
+
+On an already managed production host, use the full commit SHA of the
+published GHCR build in `RELEASE_COMMIT`:
+
+```sh
+make deploy TARGET=prod RELEASE="sha-${RELEASE_COMMIT}" EMERGENCY=1
+```
+
+This resolves the image and manifest directly from GHCR and applies the
+normal host, archive floor, backup, migration, and validation checks.
+Record the deployed commit and manifest SHA-256 in the incident record.
 
 ## 7. First deployment from a dump
 
@@ -340,7 +360,7 @@ Replace the legacy containers after verifying the final dump. Keep the PostgreSQ
 
 1. Run this whole section on staging first, with the manifest intended for production and with staging set up like production: the single-host stack at production's commit, restored from a production dump.
    A staging failure stops the cutover; fix the procedure and rehearse again.
-2. Record the measured downtime, the service owner's written go/no-go, and the window, and announce the downtime.
+2. Record the measured downtime, agree on the window, and announce the downtime. Publish the final release to approve promotion after the rehearsal passes.
    The 2026-10-27 staging rehearsal measured 1150 s from the write freeze to a passing `validate` (restore 121 s, migrate 378 s, rebuild 395 s, activate 88 s, validate 83 s); the hosts' volume, not CPU or memory, sets the pace.
 
 ### Prepare while the old site serves

@@ -41,6 +41,7 @@ help:
 		'Release on a managed host:' \
 		'  make deploy TARGET=staging RELEASE=sha-<full-commit>' \
 		'  make deploy TARGET=prod RELEASE=vYYYY.MM[.N]' \
+		'  make deploy TARGET=prod RELEASE=sha-<full-commit> EMERGENCY=1' \
 		'' \
 		'Host (run as the operator in /srv/apps/comses-catalog at the manifest commit; each prints a JSON result):' \
 		'  make storage-prepare | make storage-preflight' \

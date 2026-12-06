@@ -49,6 +49,7 @@ class DeployTest(unittest.TestCase):
         self.tagged_image = self.manifest["image"]
         self.tag = TAG
         self.remote_revision = REVISION
+        self.annotated_tag = True
         self.release = {
             "tag_name": FINAL_TAG,
             "draft": False,
@@ -90,8 +91,11 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(args, ["oras", "resolve", "--full-reference", f"ghcr.io/comses/catalog:{self.tag}"])
             return self.tagged_image + "\n"
         if args[:2] == ["git", "ls-remote"]:
-            ref = f"refs/tags/{FINAL_TAG}^{{}}"
-            self.assertEqual(args, ["git", "ls-remote", "--exit-code", "origin", ref])
+            ref = f"refs/tags/{FINAL_TAG}"
+            peeled_ref = f"{ref}^{{}}"
+            self.assertEqual(args, ["git", "ls-remote", "--exit-code", "origin", ref, peeled_ref])
+            if self.annotated_tag:
+                return f"{'f' * 40}\t{ref}\n{self.remote_revision}\t{peeled_ref}\n"
             return f"{self.remote_revision}\t{ref}\n"
         if args[:2] == ["git", "show"]:
             self.assertEqual(args[2], "refs/remotes/origin/main:scripts/checkout-archive-release.sh")
@@ -155,9 +159,9 @@ class DeployTest(unittest.TestCase):
         if name == "backup" and self.replace_during_backup:
             self.layout.candidate.write_text(json.dumps({"schema_version": 1, "manifest_sha256": "other"}))
 
-    def deploy(self, target="staging", tag=TAG):
+    def deploy(self, target="staging", tag=TAG, *, emergency=False):
         self.tag = tag
-        deploy.deploy(target, tag, self.manifest_path.parent)
+        deploy.deploy(target, tag, self.manifest_path.parent, emergency=emergency)
 
     def test_deploys_the_matching_manifest_in_phase_order(self):
         self.deploy("staging", TAG)
@@ -285,6 +289,26 @@ class DeployTest(unittest.TestCase):
             self.deploy("prod", FINAL_TAG)
         self.assertEqual(self.http.call_args_list, [mock.call(FINAL_METADATA, timeout=30)] * 2)
         self.lookup.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_production_accepts_a_lightweight_release_tag(self):
+        self.write_host("prod", "catalog.comses.net")
+        self.annotated_tag = False
+        self.deploy("prod", FINAL_TAG)
+        self.assertIn("activate", self.phases)
+
+    def test_emergency_production_deploy_resolves_the_sha_in_ghcr(self):
+        self.write_host("prod", "catalog.comses.net")
+        self.deploy("prod", TAG, emergency=True)
+        self.http.assert_not_called()
+        self.assertIn("backup", self.phases)
+        self.assertIn("activate", self.phases)
+
+    def test_emergency_requires_production_and_a_full_build_sha(self):
+        for target, release in (("staging", TAG), ("prod", FINAL_TAG), ("prod", "sha-123")):
+            with self.subTest(target=target, release=release):
+                with self.assertRaisesRegex(CatalogError, "EMERGENCY=1 requires TARGET=prod"):
+                    self.deploy(target, release, emergency=True)
         self.run.assert_not_called()
 
     def test_production_checks_manifest_revision_against_the_annotated_tag(self):
