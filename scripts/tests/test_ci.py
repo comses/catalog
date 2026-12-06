@@ -47,6 +47,18 @@ elif name == 'docker' and args[:2] == ['image', 'inspect']:
         print('c' * 40)
     else:
         print('wrong' if scenario == 'wrong-revision' else revision)
+elif name == 'python3':
+    Path('release-manifest.json').write_text('generated manifest\n')
+elif name == 'oras':
+    if args[:2] == ['repo', 'tags']:
+        if scenario == 'artifact-tags-denied':
+            sys.exit(1)
+        if scenario in ('existing-artifact', 'conflicting-artifact'):
+            print('manifest-sha-' + revision)
+    elif args[0] == 'pull':
+        directory = Path(args[args.index('--output') + 1])
+        payload = 'different manifest\n' if scenario == 'conflicting-artifact' else 'generated manifest\n'
+        (directory / 'release-manifest.json').write_text(payload)
 """
 
 
@@ -54,7 +66,7 @@ class PublishTest(unittest.TestCase):
     def publish(self, scenario, owner_type="Organization"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("git", "gh", "docker", "make", "python3"):
+            for name in ("git", "gh", "docker", "make", "python3", "oras"):
                 tool = root / name
                 tool.write_text(f"#!{sys.executable}\n" + FAKE_TOOL)
                 tool.chmod(0o755)
@@ -93,6 +105,17 @@ class PublishTest(unittest.TestCase):
             ],
             commands,
         )
+        self.assertIn(
+            [
+                "oras",
+                "push",
+                "--artifact-type",
+                "application/vnd.comses.catalog.release.v1+json",
+                f"{IMAGE}:manifest-sha-{REVISION}",
+                "release-manifest.json:application/json",
+            ],
+            commands,
+        )
 
     def test_existing_image_is_reused_for_organizations_and_users(self):
         for owner_type, scope in [("Organization", "orgs"), ("User", "users")]:
@@ -102,6 +125,21 @@ class PublishTest(unittest.TestCase):
                 self.assertTrue(any(f"{scope}/comses/packages/container/catalog/versions" in c for c in commands))
                 self.assertNotIn(["make", "image-push"], commands)
                 self.assertIn(["docker", "pull", f"{IMAGE}@{DIGEST}"], commands)
+
+    def test_existing_ghcr_manifest_is_compared_and_never_replaced(self):
+        for scenario, success in (("existing-artifact", True), ("conflicting-artifact", False)):
+            with self.subTest(scenario=scenario):
+                result, commands = self.publish(scenario)
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertFalse(any(c[:2] == ["oras", "push"] for c in commands))
+                self.assertTrue(
+                    any(c[:2] == ["oras", "pull"] and c[-1] == f"{IMAGE}:manifest-sha-{REVISION}" for c in commands)
+                )
+
+    def test_registry_tag_lookup_failure_does_not_push_manifest(self):
+        result, commands = self.publish("artifact-tags-denied")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[:2] == ["oras", "push"] for c in commands))
 
     def test_registry_errors_and_invalid_images_never_write_a_manifest(self):
         for scenario in ("denied", "no-digest", "wrong-revision"):

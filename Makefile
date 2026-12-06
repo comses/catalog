@@ -11,6 +11,7 @@ CATALOGCTL = PYTHONPATH=scripts python3 -m catalogctl
 .DEFAULT_GOAL := help
 
 .PHONY: help compose-dev config-generate config-validate bootstrap up down dev-logs dev-restore shell clean migrations-check test check test-all lint lint-fix format format-check lock cite-config cite-build cite-up cite-clean cite-test cite-check cite-migrations-check cite-format cite-lock cite-publish ci-check ci-compose-check image-build image-check image-push image-publish release-version deploy-controller-test storage-prepare storage-preflight configure host-check prepare backup backup-status restore drain migrate rebuild activate validate candidate-retry rollback recover status release-report start stop logs search-rebuild search-validate
+.PHONY: deploy
 
 help:
 	@printf '%s\n' \
@@ -33,9 +34,13 @@ help:
 		'  image-build CATALOG_IMAGE=<name:tag>' \
 		'  image-check CATALOG_IMAGE=<name:tag>' \
 		'  image-push  CATALOG_IMAGE=<name:tag>' \
-		'  image-publish CATALOG_IMAGE=<ghcr.io/owner/name:sha-commit>  # needs GH_TOKEN and docker login' \
+		'  image-publish CATALOG_IMAGE=<ghcr.io/owner/name:sha-commit>  # needs GH_TOKEN, docker login, and oras' \
 		'  ci-check | ci-compose-check  # Compose checks need bootstrap first' \
 		'  release-version' \
+		'' \
+		'Release on a managed host:' \
+		'  make deploy TARGET=staging RELEASE=sha-<full-commit>' \
+		'  make deploy TARGET=prod RELEASE=vYYYY.MM[.N]' \
 		'' \
 		'Host (run as the operator in /srv/apps/comses-catalog at the manifest commit; each prints a JSON result):' \
 		'  make storage-prepare | make storage-preflight' \
@@ -135,6 +140,9 @@ release-version:
 
 deploy-controller-test:
 	python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
+deploy:
+	python3 scripts/deploy.py
 
 storage-prepare:
 	$(CATALOGCTL) storage-prepare

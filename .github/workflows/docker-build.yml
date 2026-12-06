@@ -57,13 +57,19 @@ jobs:
       - name: Build and inspect production image
         run: make image-build image-check
 
+      - name: Install ORAS
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+        with:
+          version: '1.4.0'
+
       - name: Log in to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
-      - name: Publish the image once and write its release manifest
+      - name: Publish the image and its release manifest to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

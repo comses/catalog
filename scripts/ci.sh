@@ -36,7 +36,7 @@ validate_scripts() {
         bash -n "${script}"
     done
     shellcheck "${scripts[@]}"
-    python3 -m py_compile scripts/catalogctl/*.py scripts/release_manifest.py scripts/tests/*.py
+    python3 -m py_compile scripts/catalogctl/*.py scripts/deploy.py scripts/release_manifest.py scripts/tests/*.py
     make deploy-controller-test
 }
 
@@ -92,6 +92,23 @@ PYTHON
         '
 }
 
+publish_manifest() {
+    local image_name="$1" revision="$2" tags reference
+    local tag="manifest-sha-${revision}"
+    reference="${image_name}:${tag}"
+    tags="$(oras repo tags "${image_name}")"
+    if ! grep -Fxq "${tag}" <<<"${tags}"; then
+        oras push --artifact-type application/vnd.comses.catalog.release.v1+json \
+            "${reference}" release-manifest.json:application/json
+    fi
+    mkdir "${temporary}/published"
+    oras pull --output "${temporary}/published" "${reference}"
+    if ! cmp -s release-manifest.json "${temporary}/published/release-manifest.json"; then
+        echo "ERROR: ${reference} does not match the release manifest for this build" >&2
+        return 1
+    fi
+}
+
 publish_image() {
     local revision image_name package_path owner scope tags published digest image_digest
     revision="$(git rev-parse HEAD)"
@@ -127,6 +144,7 @@ publish_image() {
     docker pull "${image_digest}"
     inspect_image "${image_digest}"
     python3 scripts/release_manifest.py write --image "${image_digest}" --output release-manifest.json
+    publish_manifest "${image_name}" "${revision}"
 }
 
 temporary="$(mktemp -d)"

@@ -1,0 +1,254 @@
+import contextlib
+import fcntl
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from catalogctl.common import CatalogError, sha256_file
+from catalogctl.layout import Layout
+
+import deploy
+
+REVISION = "d4db2b21bda97d660adf5a319c9afe01e9f6e238"
+TAG = f"sha-{REVISION}"
+FINAL_TAG = "v2026.12.1"
+FINAL_ASSET = f"https://github.com/comses/catalog/releases/download/{FINAL_TAG}/release-manifest.json"
+FINAL_METADATA = f"https://api.github.com/repos/comses/catalog/releases/tags/{FINAL_TAG}"
+
+
+class DeployTest(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.layout = Layout(root / "docker", root / "backups")
+        self.layout.state.mkdir(parents=True)
+        self.layout.backups.mkdir()
+        self.write_host("staging", "staging-catalog.comses.net")
+        self.layout.active.write_text(json.dumps({"schema_version": 1, "manifest_sha256": "old"}))
+        self.manifest_path = root / "release-manifest.json"
+        self.manifest = {
+            "kind": "catalog-release",
+            "schema_version": 2,
+            "catalog_revision": REVISION,
+            "citation_revision": "a" * 40,
+            "image": "ghcr.io/comses/catalog@sha256:" + "b" * 64,
+            "support_images": ["postgres@sha256:" + "c" * 64],
+            "search_backend": None,
+            "base_image": None,
+            "dependencies": {},
+            "build": {},
+        }
+        self.tagged_image = self.manifest["image"]
+        self.tag = TAG
+        self.remote_revision = REVISION
+        self.release = {
+            "tag_name": FINAL_TAG,
+            "draft": False,
+            "prerelease": False,
+            "assets": [{"browser_download_url": FINAL_ASSET}],
+        }
+        self.selector = root / ".local/bin/catalog-checkout-archive"
+        self.selector.parent.mkdir(parents=True)
+        self.selector.touch(mode=0o700)
+        self.phases = []
+        self.active = False
+        self.fail_phase = None
+        self.replace_during_backup = False
+        self.lookup = stack.enter_context(
+            mock.patch.object(deploy.subprocess, "check_output", side_effect=self.check_output)
+        )
+        self.run = stack.enter_context(mock.patch.object(deploy.subprocess, "run", side_effect=self.command))
+        self.http = stack.enter_context(mock.patch.object(deploy, "urlopen", side_effect=self.urlopen))
+        stack.enter_context(mock.patch.object(Path, "home", return_value=root))
+        stack.enter_context(mock.patch.object(deploy, "CANONICAL_CHECKOUT", root))
+        stack.enter_context(
+            mock.patch.dict(
+                os.environ, CATALOG_HOST_DIR=str(self.layout.root), CATALOG_BACKUP_DIR=str(self.layout.backups)
+            )
+        )
+
+    def write_host(self, host_id, domain):
+        self.layout.host_env.write_text(
+            f"CATALOG_HOST_ID={host_id}\nCATALOG_ENV={host_id}\nCATALOG_DOMAIN={domain}\n"
+            "COMPOSE_PROJECT_NAME=comses-catalog\nCATALOG_HTTP_BIND=127.0.0.1:80\n"
+        )
+        self.layout.host_env.chmod(0o644)
+
+    def check_output(self, args, **kwargs):
+        if args[0] == "oras":
+            self.assertEqual(args, ["oras", "resolve", "--full-reference", f"ghcr.io/comses/catalog:{self.tag}"])
+            return self.tagged_image + "\n"
+        if args[:2] == ["git", "ls-remote"]:
+            ref = f"refs/tags/{FINAL_TAG}^{{}}"
+            self.assertEqual(args, ["git", "ls-remote", "--exit-code", "origin", ref])
+            return f"{self.remote_revision}\t{ref}\n"
+        self.assertEqual(args, ["git", "rev-parse", "HEAD"])
+        return REVISION
+
+    def urlopen(self, url, *, timeout):
+        self.assertEqual(timeout, 30)
+        if url == FINAL_METADATA:
+            return io.BytesIO(json.dumps(self.release).encode())
+        self.assertEqual(url, FINAL_ASSET)
+        return io.BytesIO(json.dumps(self.manifest).encode())
+
+    def command(self, args, **kwargs):
+        if args[0] == "oras":
+            self.assertEqual(
+                args,
+                ["oras", "pull", "--output", str(self.manifest_path.parent), f"ghcr.io/comses/catalog:manifest-{TAG}"],
+            )
+            self.manifest_path.write_text(json.dumps(self.manifest))
+            return
+        if args[0] == self.selector:
+            self.assertEqual(args, [self.selector, self.manifest_path])
+            return
+        name = args[2]
+        self.phases.append(name)
+        lock_fd = kwargs["env"].get("CATALOG_LOCK_FD")
+        with self.layout.lock.open("r") as other:
+            if name == "backup":
+                self.assertIsNone(lock_fd)
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                self.assertEqual(kwargs["pass_fds"], (int(lock_fd),))
+                self.assertEqual(os.fstat(int(lock_fd)).st_ino, self.layout.lock.stat().st_ino)
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if name == self.fail_phase:
+            raise subprocess.CalledProcessError(1, args)
+        if name == "prepare" and not self.active and not self.layout.candidate.exists():
+            self.assertEqual(args[3], f"MANIFEST={self.manifest_path}")
+            self.layout.candidate.write_text(
+                json.dumps({"schema_version": 1, "manifest_sha256": sha256_file(self.manifest_path)})
+            )
+        if name == "migrate":
+            self.assertEqual(args[3], "CONFIRM_SCHEMA_MIGRATION=1")
+        if name == "backup" and self.replace_during_backup:
+            self.layout.candidate.write_text(json.dumps({"schema_version": 1, "manifest_sha256": "other"}))
+
+    def deploy(self, target="staging", tag=TAG):
+        self.tag = tag
+        deploy.deploy(target, tag, self.manifest_path.parent)
+
+    def test_deploys_the_matching_manifest_in_phase_order(self):
+        self.deploy("staging", TAG)
+        self.assertEqual(
+            self.phases, ["prepare", "backup", "drain", "migrate", "rebuild", "activate", "validate", "release-report"]
+        )
+        self.http.assert_not_called()
+
+    def test_production_uses_the_final_release_asset_and_the_same_phases(self):
+        self.write_host("prod", "catalog.comses.net")
+        self.deploy("prod", FINAL_TAG)
+        self.assertEqual(
+            self.phases, ["prepare", "backup", "drain", "migrate", "rebuild", "activate", "validate", "release-report"]
+        )
+        self.assertEqual(
+            self.http.call_args_list, [mock.call(FINAL_METADATA, timeout=30), mock.call(FINAL_ASSET, timeout=30)]
+        )
+        self.assertFalse(any(call.args[0][0] == "oras" for call in self.run.call_args_list))
+
+    def test_already_active_build_only_validates_and_reports_after_prepare(self):
+        self.active = True
+        self.manifest_path.write_text(json.dumps(self.manifest))
+        self.layout.active.write_text(
+            json.dumps({"schema_version": 1, "manifest_sha256": sha256_file(self.manifest_path)})
+        )
+        self.deploy()
+        self.assertEqual(self.phases, ["prepare", "validate", "release-report"])
+
+    def test_resuming_after_migration_skips_a_backup_with_the_previous_release(self):
+        self.manifest_path.write_text(json.dumps(self.manifest))
+        self.layout.candidate.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "manifest_sha256": sha256_file(self.manifest_path),
+                    "migration_started_at": "2026-12-05T22:50:00Z",
+                    "migration_status": "succeeded",
+                }
+            )
+        )
+        self.deploy()
+        self.assertEqual(
+            self.phases, ["prepare", "drain", "migrate", "rebuild", "activate", "validate", "release-report"]
+        )
+
+    def test_refuses_target_mismatch_before_contacting_github_or_ghcr(self):
+        self.write_host("prod", "catalog.comses.net")
+        with self.assertRaisesRegex(CatalogError, "does not match the configured host identity"):
+            self.deploy()
+        self.write_host("staging", "staging-catalog.comses.net")
+        with self.assertRaisesRegex(CatalogError, "does not match the configured host identity"):
+            self.deploy("prod", FINAL_TAG)
+        self.lookup.assert_not_called()
+        self.run.assert_not_called()
+        self.http.assert_not_called()
+
+    def test_refuses_build_tags_for_production_and_final_tags_for_staging(self):
+        with self.assertRaisesRegex(CatalogError, "production requires an approved RELEASE"):
+            self.deploy("prod", TAG)
+        with self.assertRaisesRegex(CatalogError, "staging requires RELEASE"):
+            self.deploy("staging", FINAL_TAG)
+        self.lookup.assert_not_called()
+        self.run.assert_not_called()
+        self.http.assert_not_called()
+
+    def test_refuses_unmanaged_production_before_resolving_release(self):
+        self.write_host("prod", "catalog.comses.net")
+        self.layout.active.unlink()
+        with self.assertRaisesRegex(CatalogError, "see the first-deployment or cutover runbook"):
+            self.deploy("prod", FINAL_TAG)
+        self.http.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_production_refuses_prereleases_and_releases_missing_the_manifest_asset(self):
+        self.write_host("prod", "catalog.comses.net")
+        self.release["prerelease"] = True
+        with self.assertRaisesRegex(CatalogError, "must be a published final Catalog GitHub Release"):
+            self.deploy("prod", FINAL_TAG)
+        self.release.update(prerelease=False, assets=[])
+        with self.assertRaisesRegex(CatalogError, "has no published release-manifest.json asset"):
+            self.deploy("prod", FINAL_TAG)
+        self.assertEqual(self.http.call_args_list, [mock.call(FINAL_METADATA, timeout=30)] * 2)
+        self.lookup.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_production_checks_manifest_revision_against_the_annotated_tag(self):
+        self.write_host("prod", "catalog.comses.net")
+        self.remote_revision = "e" * 40
+        with self.assertRaisesRegex(CatalogError, "does not identify the requested"):
+            self.deploy("prod", FINAL_TAG)
+        self.run.assert_not_called()
+
+    def test_refuses_a_manifest_for_another_revision(self):
+        self.manifest["catalog_revision"] = "a" * 40
+        with self.assertRaisesRegex(CatalogError, "does not identify the requested"):
+            self.deploy()
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_refuses_a_manifest_that_disagrees_with_the_tagged_image(self):
+        self.tagged_image = "ghcr.io/comses/catalog@sha256:" + "a" * 64
+        with self.assertRaisesRegex(CatalogError, "does not match the release manifest's image digest"):
+            self.deploy()
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_does_not_drain_if_backup_fails_or_candidate_changes(self):
+        self.fail_phase = "backup"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.deploy()
+        self.assertEqual(self.phases, ["prepare", "backup"])
+
+        self.fail_phase = None
+        self.replace_during_backup = True
+        self.phases.clear()
+        with self.assertRaisesRegex(CatalogError, "state changed during backup"):
+            self.deploy()
+        self.assertEqual(self.phases, ["prepare", "backup"])

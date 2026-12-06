@@ -11,10 +11,8 @@ Both deploy the same release manifest, so they run the same image digests.
 
 The host interface is a set of explicit phases.
 Each phase prints one JSON result on stdout, writes progress to stderr and exits non-zero when a check fails. Check `make status` before retrying an interrupted phase. Repeating `backup` takes another dump, and repeating a successful `rollback` switches releases again.
-Operators run the commands below directly, including release selection, staging approval and recovery after a failed or interrupted phase.
-The infrastructure deployment adapter is deferred pending agreement with the infrastructure maintainer and is not part of this delivery.
-This runbook does not require `make catalog-deploy`.
-The JSON phase interface remains available for future automation.
+`make deploy` fetches the manifest and runs the phases for an existing managed installation. Operators approve staging and run recovery phases directly.
+The infrastructure deployment adapter is deferred pending agreement with the infrastructure maintainer.
 An orchestration caller can hold `.backup.lock` across consecutive phases and pass its open descriptor through `CATALOG_LOCK_FD`.
 The controller verifies that the descriptor names the host's backup lock and leaves its ownership with the caller; `status` advertises `lock_protocol=inherited-fd-v1`.
 Run `backup` before taking that outer lock, because backup capture takes the same lock inside its application container.
@@ -26,7 +24,7 @@ Stop at the first unexplained failure.
 
 ## Release lifecycle
 
-1. Merge to `main`; CI tests the checkout in the development image, builds the production image, checks that its gunicorn runs and that its labels name the commits, publishes it once as `ghcr.io/comses/catalog:sha-<commit>`, and uploads its release manifest.
+1. Merge to `main`. CI tests the checkout, builds and checks the production image, and publishes it as `ghcr.io/comses/catalog:sha-<commit>` with a companion release manifest at `ghcr.io/comses/catalog:manifest-sha-<commit>`.
 2. Deploy that manifest to staging and complete QA.
 3. Push an annotated `vYYYY.MM` or `vYYYY.MM.N` tag; CI aliases the same digest and attaches the same manifest to a GitHub Release.
 4. Deploy the staging-approved manifest to production.
@@ -135,23 +133,19 @@ RELEASE_COMMIT="$(gh pr view "$CATALOG_PR_URL" --repo comses/catalog --json merg
 
 ## 3. Get the release manifest
 
-Wait for the `CoMSES Docker CI` run of that commit, then download and check its manifest:
+For a manual deployment, wait for the `CoMSES Docker CI` run of that commit, then download and check its manifest with ORAS:
 
 ```sh
-MAIN_RUN_ID="$(gh run list --repo comses/catalog --workflow docker-build.yml --branch main \
-  --commit "$RELEASE_COMMIT" --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-gh run watch "$MAIN_RUN_ID" --repo comses/catalog --exit-status
 mkdir -p "$PWD/private/release-manifests"
 MANIFEST_DIR="$(mktemp -d "$PWD/private/release-manifests/${RELEASE_COMMIT}.XXXXXX")"
-gh run download "$MAIN_RUN_ID" --repo comses/catalog \
-  --name "catalog-release-manifest-${RELEASE_COMMIT}" --dir "$MANIFEST_DIR"
+oras pull --output "$MANIFEST_DIR" "ghcr.io/comses/catalog:manifest-sha-${RELEASE_COMMIT}"
 MANIFEST="${MANIFEST_DIR}/release-manifest.json"
 python3 scripts/release_manifest.py check "$MANIFEST" --revision "$RELEASE_COMMIT"
 sha256sum "$MANIFEST"
 ```
 
-The workflow keeps the manifest for 90 days; a tagged release keeps it as a GitHub Release asset.
-After the first official publication an organization owner makes the `ghcr.io/comses/catalog` package public, so hosts pull without credentials.
+CI also keeps a copy in Actions for 90 days for the final release workflow and for manual retrieval of builds published before the GHCR manifest was introduced. The tagged GitHub Release keeps the manifest as an asset.
+After the first official publication an organization owner makes the `ghcr.io/comses/catalog` package public. The image and manifest share that package's visibility, so hosts can pull both anonymously.
 
 ### Install the host release selector
 
@@ -171,11 +165,25 @@ The installed selector fetches main before each checkout and accepts only revisi
 
 ## 4. Release on an existing host
 
-From the workstation, copy the manifest and connect:
+### Deploy on a managed host
+
+Run on the target host from a checkout containing `make deploy`. Install [ORAS 1.4](https://oras.land/docs/installation) and the archive selector first. After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit from the package's `sha-…` tag:
 
 ```sh
-scp "$MANIFEST" "${STAGING_SSH}:release-manifest.json"
-ssh "$STAGING_SSH"
+make deploy TARGET=staging RELEASE="sha-${RELEASE_COMMIT}"
+```
+
+Staging pulls the companion manifest from public GHCR. For older staging builds without a companion manifest, retrieve the Actions copy and run the manual phases below. Production takes the approved final GitHub Release tag as described in [Release to production](#6-release-to-production).
+
+Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. It prepares and backs up the active installation, drains it, applies migrations, rebuilds search and visualization data, activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). Finish the staging QA below before approving the manifest for production.
+
+### Run the phases manually
+
+From the workstation, set `TARGET_SSH` to the staging or production host, then copy the manifest and connect:
+
+```sh
+scp "$MANIFEST" "${TARGET_SSH}:release-manifest.json" &&
+ssh "$TARGET_SSH"
 ```
 
 On the host, check out the manifest's commit in the canonical checkout and run the phases in order:
@@ -215,31 +223,35 @@ Staging serves a `robots.txt` that disallows all crawlers.
 
 ## 5. Publish the final release
 
-After staging approval, tag the approved commit:
+After staging approval, set `RELEASE_COMMIT` and `APPROVED_MANIFEST_SHA` on the workstation from the staging release report. Tag the approved commit:
 
 ```sh
 FINAL_TAG="v$(date -u +%Y.%m)"
-git fetch origin main
-git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main
-git tag -a "$FINAL_TAG" "$RELEASE_COMMIT" -m "Catalog ${FINAL_TAG#v}"
+git fetch origin main &&
+git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main &&
+git tag -a "$FINAL_TAG" "$RELEASE_COMMIT" -m "Catalog ${FINAL_TAG#v}" &&
 git push origin "refs/tags/${FINAL_TAG}"
 ```
 
 Choose an unused `vYYYY.MM` or `vYYYY.MM.N` tag.
 The `Publish final release` workflow fetches the tested build's manifest, aliases its digest without rebuilding, and attaches the same `release-manifest.json` to the GitHub Release.
-Confirm that the release asset has the SHA-256 approved on staging:
+After the workflow passes, download the release asset to a fresh directory and verify it against the staging approval:
 
 ```sh
-gh release download "$FINAL_TAG" --repo comses/catalog --pattern release-manifest.json --dir "$MANIFEST_DIR/release"
-sha256sum "$MANIFEST_DIR/release/release-manifest.json"
+RELEASE_DIR="$(mktemp -d)"
+gh release download "$FINAL_TAG" --repo comses/catalog --pattern release-manifest.json --dir "$RELEASE_DIR" &&
+printf '%s  %s\n' "${APPROVED_MANIFEST_SHA:?set the approved SHA-256}" "$RELEASE_DIR/release-manifest.json" | sha256sum --check
 ```
 
 ## 6. Release to production
 
-While production still runs the single-host stack, cut it over with Section 8 instead; every later release follows this section.
-Use the staging-approved manifest and nothing else.
-Do not rebuild, download a newer manifest, or transfer staging data.
-Copy the manifest to the production host, confirm its SHA-256 equals the approved value, and run the same phases as Section 4.
+While production still runs the single-host stack, follow [Section 8](#8-cut-production-over-from-the-single-host-stack). Once production has an active managed release, set `FINAL_TAG` on that host to the approved tag from Section 5 and run:
+
+```sh
+make deploy TARGET=prod RELEASE="$FINAL_TAG"
+```
+
+The command downloads the asset from the published final GitHub Release. It checks the manifest revision against the annotated Git tag and the image digest against the GHCR version tag before starting any deployment phase. For a manual release, copy the verified manifest from Section 5 to production and run the phases in Section 4.
 
 Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. No SMTP credentials are required.
 Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and a verified `latest_backup`. The `migrate` result identifies the pre-migration backup; a scheduled backup can become the latest by the time the report runs. Repeat the browser checks through `https://catalog.comses.net`.

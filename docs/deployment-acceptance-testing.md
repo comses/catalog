@@ -31,7 +31,7 @@ test "$SOURCE_OWNER" != comses
 ```
 
 Push the tested branch and open a fork pull request; its run must test without publishing (the publish and upload steps are skipped).
-Then fast-forward the fork's `main` to the tested commit, wait for the fork `main` run, and download its manifest exactly as in runbook Section 3, using `--repo "${SOURCE_OWNER}/catalog"` and the fork commit.
+Then fast-forward the fork's `main` to the tested commit and wait for its CI run. Follow runbook Section 3 with `ghcr.io/${SOURCE_OWNER}/catalog` and the fork commit. If the fork's package is private, authenticate ORAS and Docker to GHCR first.
 
 After the first fork publication, make the fork package public once:
 
@@ -40,7 +40,7 @@ printf 'https://github.com/users/%s/packages/container/catalog/settings\n' "$SOU
 docker manifest inspect "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"])' "$MANIFEST")" >/dev/null
 ```
 
-Re-run the fork `main` run once and confirm its manifest names the same image digest; a commit is published only once.
+Re-run the fork `main` run once and confirm the image digest and downloaded manifest checksum are unchanged.
 
 ## 2. First deployment
 
