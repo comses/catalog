@@ -42,6 +42,7 @@ def parser() -> argparse.ArgumentParser:
     retry.add_argument("--confirmed", action="store_true")
     for command in (
         "drain",
+        "code-ready",
         "rebuild",
         "activate",
         "validate",
@@ -77,6 +78,7 @@ def main(arguments: list[str] | None = None) -> int:
         "backup-status": lambda: controller.backup_status(args.max_age),
         "restore": lambda: controller.restore(args.dump, args.confirm),
         "drain": controller.drain,
+        "code-ready": controller.code_ready,
         "migrate": lambda: controller.migrate(args.confirmed),
         "rebuild": controller.rebuild,
         "activate": controller.activate,

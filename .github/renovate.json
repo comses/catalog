@@ -1,0 +1,13 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["dockerfile", "docker-compose"],
+  "dockerfile": {
+    "managerFilePatterns": ["/^deploy\\/images\\/django\\.Dockerfile$/"]
+  },
+  "docker-compose": {
+    "managerFilePatterns": ["/^(base|dev|staging|prod)\\.yml$/"]
+  },
+  "ignoreDeps": ["comses/catalog/dev"],
+  "pinDigests": true,
+  "automerge": false
+}

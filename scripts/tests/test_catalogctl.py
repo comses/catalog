@@ -151,6 +151,7 @@ class ControllerTestCase(unittest.TestCase):
         self,
         *,
         rendered_support: list[str] | None = None,
+        active_support: dict[str, str] | None = None,
         citation: str = CITATION,
     ) -> Generator[mock.MagicMock, None, None]:
         support = SUPPORT_IMAGES if rendered_support is None else rendered_support
@@ -168,8 +169,15 @@ class ControllerTestCase(unittest.TestCase):
                 Path(command[-1]).write_text("name: comses-catalog\nservices: {}\n", encoding="utf-8")
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        def compose(_path: Path, *arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            output = "\n".join([IMAGE, *support]) + "\n" if arguments == ("config", "--images") else ""
+        def compose(path: Path, *arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            output = ""
+            if arguments == ("config", "--format", "json"):
+                images = {"nginx" if image.startswith("nginx:") else "db": image for image in support}
+                active = self.controller.active_state()
+                if active_support is not None and active and path == Path(active["compose_file"]):
+                    images = active_support
+                services = {name: {"image": image} for name, image in {**images, "django": IMAGE}.items()}
+                output = json.dumps({"services": services})
             return subprocess.CompletedProcess(list(arguments), 0, output, "")
 
         with (
@@ -668,13 +676,80 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_prepare_refuses_support_image_changes_on_an_active_host(self) -> None:
         self.provision()
-        self.write_active(support_images=["postgres:17@sha256:" + "9" * 64])
+        self.write_active()
         manifest_path, _manifest = self.write_manifest()
-        with (
-            self.prepare_environment(),
-            self.assertRaisesRegex(catalogctl.CatalogError, "separate, reviewed transitions"),
+        nginx, postgres = SUPPORT_IMAGES
+        for active_support in (
+            {"nginx": nginx, "db": "postgres:17@sha256:" + "9" * 64},
+            {"nginx": postgres, "db": nginx},
         ):
-            self.controller.prepare(manifest_path)
+            with (
+                self.subTest(active_support=active_support),
+                self.prepare_environment(active_support=active_support),
+                self.assertRaisesRegex(catalogctl.CatalogError, "outside nginx"),
+            ):
+                self.controller.prepare(manifest_path)
+
+    def test_nginx_transition_pulls_the_candidate_image(self) -> None:
+        old, new = Path("old-compose.yml"), Path("new-compose.yml")
+
+        def compose(path, *arguments, **kwargs):
+            images = {"db": {"image": "postgres:18"}, "nginx": {"image": f"nginx:{path.stem}"}}
+            return subprocess.CompletedProcess([], 0, json.dumps({"services": images}))
+
+        with mock.patch.object(self.controller, "compose", side_effect=compose) as run:
+            self.controller.check_support_image_transition(
+                old, new, {"db": "postgres:18", "nginx": "nginx:new-compose"}
+            )
+        run.assert_called_with(new, "pull", "nginx", capture=False)
+
+    def test_code_profile_allows_nginx_and_dependency_pins_but_rejects_data_changes(self) -> None:
+        active = {"bundle_revision": "old", "citation_revision": "old-citation"}
+        candidate = {"bundle_revision": "new", "citation_revision": "new-citation"}
+
+        def git(args, *, cwd):
+            if args[1] == "show":
+                output = f"services:\n  nginx:\n    image: nginx:{args[2]}\n"
+            elif cwd == self.controller.root / "citation":
+                output = "uv.lock\0citation/models.py\0"
+            else:
+                output = "staging.yml\0deploy/images/django.Dockerfile\0citation\0catalog/core/visualization/data_access.py\0"
+            return subprocess.CompletedProcess(args, 0, output)
+
+        with mock.patch.object(self.controller.runner, "run", side_effect=git):
+            self.assertEqual(
+                self.controller.code_profile_changes(active, candidate),
+                ["citation/citation/models.py", "catalog/core/visualization/data_access.py"],
+            )
+
+    def test_code_preflight_checks_runtime_data_before_drain(self) -> None:
+        self.provision()
+        aliases = {"publication": "publication-active"}
+        self.write_active(search_aliases=aliases)
+        self.write_candidate(drain_status="pending")
+        with (
+            mock.patch.object(self.controller, "code_profile_changes", return_value=[]),
+            mock.patch.object(
+                self.controller,
+                "backup_status",
+                return_value={"ok": True, "age_seconds": 100, "archive": "backup.sql.xz"},
+            ),
+            mock.patch.object(self.controller, "manage") as manage,
+            mock.patch.object(self.controller, "alias_targets", return_value=aliases),
+            mock.patch.object(self.controller, "stop_writers") as stop,
+        ):
+            manage.side_effect = [None, catalogctl.CatalogError("migration pending")]
+            with self.assertRaisesRegex(catalogctl.CatalogError, "migration check failed"):
+                self.controller.code_ready()
+            stop.assert_not_called()
+            manage.side_effect = None
+            self.controller.code_ready()
+            stop.assert_called_once()
+        candidate = self.controller.candidate_state()
+        self.assertEqual(candidate["code_preflight"]["search_aliases"], aliases)
+        self.assertEqual(candidate["drain_status"], "drained")
+        self.assertEqual(candidate["migration_status"], "unmigrated")
+        self.assertEqual(candidate["data_rebuild_status"], "pending")
 
     def test_a_locked_candidate_cannot_be_replaced(self) -> None:
         self.provision()
@@ -1501,6 +1576,20 @@ class ControllerTestCase(unittest.TestCase):
 
         self.assertEqual(self.layout.canonical_compose.read_bytes(), compose.read_bytes())
         self.assertEqual(stat.S_IMODE(self.layout.canonical_compose.stat().st_mode), 0o600)
+
+    def test_code_activation_uses_validated_active_aliases_without_a_rebuild(self) -> None:
+        self.provision()
+        aliases = {"publication": "publication-active"}
+        self.write_active(search_aliases=aliases)
+        self.write_candidate(drain_status="drained", code_preflight={"search_aliases": aliases})
+        with (
+            mock.patch.object(self.controller, "manage"),
+            mock.patch.object(self.controller, "foreign_http_publishers", return_value=[]),
+            mock.patch.object(self.controller, "start_release") as start,
+        ):
+            self.controller.activate()
+        start.assert_called_once_with(mock.ANY, aliases, validate_search=True)
+        self.assertEqual(self.controller.active_state()["search_aliases"], aliases)
 
     def test_activation_switches_search_to_the_validated_generation_after_a_recovery(self) -> None:
         self.provision()

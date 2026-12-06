@@ -31,6 +31,7 @@ test "$SOURCE_OWNER" != comses
 ```
 
 Push the tested branch and open a fork pull request; verify its run tests the changes and skips GHCR publication.
+Confirm the startup smoke test passes before the application suite and exercises a public page and static asset through nginx.
 Then fast-forward the fork's `main` to the tested commit and wait for its CI run. Follow runbook Section 3 with `ghcr.io/${SOURCE_OWNER}/catalog` and the fork commit. If the fork's package is private, authenticate ORAS and Docker to GHCR first.
 
 After the first fork publication, make the fork package public once:
@@ -42,7 +43,11 @@ docker manifest inspect "$(python3 -c 'import json, sys; print(json.load(open(sy
 
 Re-run the fork `main` run once and confirm the image digest and downloaded manifest checksum are unchanged.
 
-After staging QA, publish a final release for the approved commit in the fork. Confirm that `Publish final release` succeeds and that the fork's GitHub Release contains `release-manifest.json`. Re-run the release workflow and confirm it verifies the existing asset and image digest.
+After staging QA, publish a final release for the approved commit from the
+fork's GitHub Releases page. In **Actions → Publish final release**, confirm
+the run passes. Check that the release's **Assets** section contains
+`release-manifest.json`. Re-run the workflow from Actions and confirm it
+verifies the existing asset and image digest.
 
 ## 2. First deployment
 

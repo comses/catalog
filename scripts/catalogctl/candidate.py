@@ -7,6 +7,7 @@ import getpass
 import io
 import json
 import os
+import re
 import shutil
 import tarfile
 import uuid
@@ -24,7 +25,14 @@ from .common import (
     sha256_tree,
     utc_now,
 )
-from .constants import CONTROLLER_VERSION, DEPENDENCY_SERVICES, HOST_CANDIDATE_FIELDS, SCHEMA_VERSION, WRITER_SERVICES
+from .constants import (
+    APPLICATION_SERVICES,
+    CONTROLLER_VERSION,
+    DEPENDENCY_SERVICES,
+    HOST_CANDIDATE_FIELDS,
+    SCHEMA_VERSION,
+    WRITER_SERVICES,
+)
 from .manifest import load_manifest, release_id
 from .search import SearchOperations
 
@@ -37,6 +45,24 @@ class CandidateOperations(SearchOperations):
         archive_urls = "catalog/archive_urls.py"
         if (active_compose.parent / archive_urls).is_file() and not (target_compose.parent / archive_urls).is_file():
             raise CatalogError("release would reopen the pre-archive site; use an archive-compatible release")
+
+    def support_service_images(self, compose_file: Path) -> dict[str, str]:
+        result = self.compose(compose_file, "config", "--format", "json")
+        services = json.loads(result.stdout)["services"]
+        return {name: spec["image"] for name, spec in services.items() if name not in APPLICATION_SERVICES}
+
+    def check_support_image_transition(
+        self, active_compose: Path, compose_file: Path, proposed: dict[str, str]
+    ) -> None:
+        previous = self.support_service_images(active_compose)
+        if previous.keys() != proposed.keys() or any(
+            image != proposed[name] for name, image in previous.items() if name != "nginx"
+        ):
+            raise CatalogError(
+                "support services or image digests changed outside nginx; follow the runbook's service image transitions"
+            )
+        if previous.get("nginx") != proposed.get("nginx"):
+            self.compose(compose_file, "pull", "nginx", capture=False)
 
     def require_empty_runtime(self) -> None:
         label = f"label=com.docker.compose.project={self.host().project_name}"
@@ -202,20 +228,14 @@ class CandidateOperations(SearchOperations):
                 capture=False,
             )
             self.compose(compose_file, "config", "--quiet")
-            images_result = self.compose(compose_file, "config", "--images")
-            support_images = sorted(
-                {line.strip() for line in (images_result.stdout or "").splitlines() if line.strip() != image}
-            )
+            support_services = self.support_service_images(compose_file)
+            support_images = sorted(set(support_services.values()))
             if support_images != sorted(manifest["support_images"]):
                 raise CatalogError("the rendered support images differ from the release manifest")
             if active:
                 active_compose = self.verify_release_artifact(active, "active")
                 self.require_archive_compatible_release(active_compose, compose_file)
-                if active.get("support_images") != support_images:
-                    raise CatalogError(
-                        "support image digests changed: database and search-engine upgrades are separate, "
-                        "reviewed transitions, not routine releases (see the runbook's service image transitions)"
-                    )
+                self.check_support_image_transition(active_compose, compose_file, support_services)
             if sha256_tree(release_dir, excluded={"docker-compose.yml"}) != bundle_sha256:
                 raise CatalogError("release bundle changed while the candidate was rendered")
             candidate = {
@@ -273,6 +293,8 @@ class CandidateOperations(SearchOperations):
         values: dict[str, Any] = {}
         if candidate.get("drain_status") == "drained":
             values["drain_status"] = "pending"
+        if candidate.get("code_preflight"):
+            values["code_preflight"] = None
         if candidate.get("data_rebuild_status") == "succeeded":
             values.update(data_rebuild_status="pending", search_aliases_after=None)
         if not candidate.get("migration_applied") and candidate.get("migration_status") != "in_progress":
@@ -305,6 +327,88 @@ class CandidateOperations(SearchOperations):
         except CatalogError:
             return True
         return False
+
+    def code_profile_changes(self, active: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
+        def changed_paths(cwd: Path, previous: str, proposed: str) -> list[str]:
+            result = self.runner.run(["git", "diff", "--no-renames", "--name-only", "-z", previous, proposed], cwd=cwd)
+            return result.stdout.split("\0")[:-1]
+
+        def staging_without_nginx_pin(revision: str) -> str:
+            source = self.runner.run(["git", "show", f"{revision}:staging.yml"], cwd=self.root).stdout
+            return re.sub(r"(?m)^    image: nginx:[^\n]+$", "    image: nginx", source)
+
+        previous, proposed = active["bundle_revision"], candidate["bundle_revision"]
+        safe_catalog_files = {"pyproject.toml", "uv.lock", "deploy/images/django.Dockerfile", "README.md"}
+        safe_citation_files = {"pyproject.toml", "uv.lock", "Dockerfile", "README.md", "CHANGELOG.md"}
+        unsafe = []
+        for path in changed_paths(self.root, previous, proposed):
+            if path == "citation":
+                citation_paths = changed_paths(
+                    self.root / "citation", active["citation_revision"], candidate["citation_revision"]
+                )
+                unsafe.extend(
+                    f"citation/{path}"
+                    for path in citation_paths
+                    if path not in safe_citation_files
+                    and not path.startswith(("docs/", ".github/", "citation/static/", "citation/templates/"))
+                )
+            elif path == "staging.yml":
+                if staging_without_nginx_pin(previous) != staging_without_nginx_pin(proposed):
+                    unsafe.append(path)
+            elif path not in safe_catalog_files and not path.startswith(
+                ("docs/", ".github/", "catalog/static/", "catalog/core/templates/")
+            ):
+                unsafe.append(path)
+        return unsafe
+
+    def code_ready(self) -> dict[str, Any]:
+        with self.locked():
+            if self.layout.journal.exists():
+                raise CatalogError("an unfinished transaction journal exists; run make recover")
+            active = self.active_state()
+            candidate = self.candidate_state()
+            if not active or candidate.get("migration_started_at") or candidate.get("migration_applied"):
+                raise CatalogError(
+                    "PROFILE=code requires an active release and a candidate without prior migration work"
+                )
+            if any(
+                candidate.get(stage) in {"failed", "in_progress"}
+                for stage in ("restore_status", "migration_status", "data_rebuild_status")
+            ):
+                raise CatalogError("candidate requires recovery; inspect make status and the runbook")
+            self.verify_release_artifact(active, "active")
+            compose_file = Path(candidate["compose_file"])
+            unsafe = self.code_profile_changes(active, candidate)
+            if unsafe:
+                raise CatalogError(
+                    f"PROFILE=code cannot reuse data after changes to {', '.join(unsafe)}; use PROFILE=full"
+                )
+            backup = self.backup_status(86400)
+            if not backup["ok"] or backup["age_seconds"] < 0:
+                raise CatalogError(
+                    "PROFILE=code requires a verified backup from the last 24 hours; run make backup first"
+                )
+            self.manage(compose_file, "makemigrations", "--check", "--dry-run")
+            if self.migrations_pending(compose_file):
+                raise CatalogError(
+                    "candidate migration check failed; inspect the migrations and use PROFILE=full if needed"
+                )
+            self.manage(compose_file, "validate_search_indexes")
+            aliases = self.alias_targets(compose_file)
+            if not aliases or aliases != active.get("search_aliases"):
+                raise CatalogError("active search aliases differ from the recorded release; inspect make status")
+            self.manage(
+                compose_file,
+                "shell",
+                "-c",
+                "from django.core.cache import cache; "
+                "from catalog.core.visualization.data_access import VisualizationCache; "
+                "cache.get_many(VisualizationCache.CREATE_RELATED_DF)",
+            )
+            self.drain()
+            ready = {"backup": backup["archive"], "search_aliases": aliases}
+            self.update_candidate(self.candidate_state(), code_preflight=ready)
+            return {"phase": "code-ready", "ok": True, **ready}
 
     def drain(self) -> dict[str, Any]:
         with self.locked():
@@ -351,6 +455,7 @@ class CandidateOperations(SearchOperations):
                 backup = self.select_migration_backup(candidate, active)
             candidate = self.update_candidate(
                 candidate,
+                code_preflight=None,
                 migration_status="in_progress",
                 migration_started_at=candidate.get("migration_started_at") or utc_now(),
                 migration_applied=bool(candidate.get("migration_applied")),

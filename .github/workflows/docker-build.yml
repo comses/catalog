@@ -42,6 +42,9 @@ jobs:
       - name: Prepare development stack
         run: make bootstrap cite-config
 
+      - name: Build and smoke-test the production image through nginx
+        run: make image-build image-check image-smoke
+
       - name: Check Python lint and formatting
         run: make lint format-check
 
@@ -53,9 +56,6 @@ jobs:
 
       - name: Run application checks and tests
         run: make check migrations-check cite-check cite-migrations-check test-all
-
-      - name: Build and inspect production image
-        run: make image-build image-check
 
       - name: Install ORAS
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

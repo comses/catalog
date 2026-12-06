@@ -100,6 +100,63 @@ PYTHON
         '
 }
 
+smoke_test_image() (
+    # Set the project before rendering so Compose also scopes the generated volume and network names.
+    export COMPOSE_PROJECT_NAME="catalog-smoke-${BASHPID}"
+    export CATALOG_CONFIG_DIR="${temporary}/config"
+    export CATALOG_BACKUP_DIR="${temporary}/backups"
+    export CATALOG_BUNDLE_DIR="${PWD}"
+    export CATALOG_ENV=staging CATALOG_DOMAIN=staging-catalog.comses.net CATALOG_HTTP_BIND=127.0.0.1:80
+    CATALOG_BUNDLE_REVISION="$(git rev-parse HEAD)"
+    export CATALOG_BUNDLE_REVISION
+    mkdir "${CATALOG_CONFIG_DIR}" "${CATALOG_BACKUP_DIR}"
+    printf '%s\n' smoke-db > "${CATALOG_CONFIG_DIR}/postgres_password"
+    printf '[db]\nPASSWORD=%s\n[django]\nSECRET_KEY=smoke-only\nAUDIT_ACCOUNT_USERNAME=\n' smoke-db > "${CATALOG_CONFIG_DIR}/config.ini"
+    printf '[db]\nPASSWORD=%s\n[django]\nSECRET_KEY=smoke-only\nAUDIT_ACCOUNT_USERNAME=\n' smoke-reader > "${CATALOG_CONFIG_DIR}/archive.ini"
+    bash scripts/compose.sh staging "${temporary}/staging.yml"
+    # Supply host-independent logging and let CI observe a crash without restart loops.
+    cat > "${temporary}/smoke.yml" <<'YAML'
+services:
+  django:
+    logging: !override { driver: local }
+    restart: "no"
+    healthcheck:
+      interval: 2s
+      start_period: 0s
+      retries: 20
+  nginx:
+    logging: !override { driver: local }
+    restart: "no"
+    ports: !reset []
+    healthcheck:
+      interval: 2s
+      start_period: 0s
+      retries: 5
+YAML
+    compose=(docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${temporary}/staging.yml" -f "${temporary}/smoke.yml")
+    # shellcheck disable=SC2317 # Invoked by the exit trap.
+    cleanup_smoke() {
+        local status="$1"
+        if (( status != 0 )); then
+            "${compose[@]}" logs --no-color --tail 100 >&2 || true
+        fi
+        "${compose[@]}" down --volumes
+    }
+    trap 'cleanup_smoke "$?"' EXIT
+    "${compose[@]}" up -d --wait --wait-timeout 90 db redis elasticsearch
+    "${compose[@]}" run --rm --no-deps scheduler python3 manage.py migrate --noinput
+    "${compose[@]}" run --rm --no-deps scheduler python3 manage.py configure_archive_reader
+    "${compose[@]}" up -d --wait --wait-timeout 60 nginx
+    # shellcheck disable=SC2016 # Commands expand inside the nginx container.
+    "${compose[@]}" exec -T nginx sh -ec '
+        test "$(curl -sS --max-time 10 -H "Host: staging-catalog.comses.net" -o /tmp/catalog-home -w "%{http_code}" http://127.0.0.1/)" = 200
+        grep -q "CoMSES Catalog" /tmp/catalog-home
+        test "$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1/static/admin/css/base.css)" = 200
+        test "$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1/admin/)" = 404
+        test "$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1/)" = 405
+    '
+)
+
 publish_manifest() {
     local image_name="$1" revision="$2" tags reference
     local tag="manifest-sha-${revision}"
@@ -165,6 +222,7 @@ case "${1:-}" in
         docker run --rm "${CATALOG_IMAGE}" gunicorn --version
         inspect_image "${CATALOG_IMAGE}"
         ;;
+    image-smoke) smoke_test_image ;;
     publish) publish_image ;;
-    *) echo "usage: $0 <check|compose-check|image-check|publish>" >&2; exit 1 ;;
+    *) echo "usage: $0 <check|compose-check|image-check|image-smoke|publish>" >&2; exit 1 ;;
 esac

@@ -11,7 +11,7 @@ CATALOGCTL = PYTHONPATH=scripts python3 -m catalogctl
 .DEFAULT_GOAL := help
 
 .PHONY: help compose-dev config-generate config-validate bootstrap up down dev-logs dev-restore shell clean migrations-check test check test-all lint lint-fix format format-check lock cite-config cite-build cite-up cite-clean cite-test cite-check cite-migrations-check cite-format cite-lock cite-publish ci-check ci-compose-check image-build image-check image-push image-publish release-version deploy-controller-test storage-prepare storage-preflight configure host-check prepare backup backup-status restore drain migrate rebuild activate validate candidate-retry rollback recover status release-report start stop logs search-rebuild search-validate
-.PHONY: deploy
+.PHONY: deploy code-ready image-smoke
 
 help:
 	@printf '%s\n' \
@@ -33,15 +33,17 @@ help:
 		'Build:' \
 		'  image-build CATALOG_IMAGE=<name:tag>' \
 		'  image-check CATALOG_IMAGE=<name:tag>' \
+		'  image-smoke CATALOG_IMAGE=<name:tag>  # starts an isolated stack and checks it through nginx' \
 		'  image-push  CATALOG_IMAGE=<name:tag>' \
 		'  image-publish CATALOG_IMAGE=<ghcr.io/owner/name:sha-commit>  # needs GH_TOKEN, docker login, and oras' \
 		'  ci-check | ci-compose-check  # Compose checks need bootstrap first' \
 		'  release-version' \
 		'' \
 		'Release on a managed host:' \
-		'  make deploy TARGET=staging RELEASE=sha-<full-commit>' \
+		'  make deploy TARGET=staging RELEASE=<full-commit>' \
 		'  make deploy TARGET=prod RELEASE=vYYYY.MM[.N]' \
-		'  make deploy TARGET=prod RELEASE=sha-<full-commit> EMERGENCY=1' \
+		'  make deploy TARGET=prod RELEASE=<full-commit> EMERGENCY=1' \
+		'  Add PROFILE=code for compatible image and dependency updates.' \
 		'' \
 		'Host (run as the operator in /srv/apps/comses-catalog at the manifest commit; each prints a JSON result):' \
 		'  make storage-prepare | make storage-preflight' \
@@ -124,6 +126,9 @@ ci-check:
 ci-compose-check:
 	bash scripts/ci.sh compose-check
 
+image-smoke:
+	CATALOG_IMAGE="$(CATALOG_IMAGE)" bash scripts/ci.sh image-smoke
+
 image-check:
 	CATALOG_IMAGE="$(CATALOG_IMAGE)" bash scripts/ci.sh image-check
 
@@ -172,6 +177,9 @@ restore:
 
 drain:
 	$(CATALOGCTL) drain
+
+code-ready:
+	$(CATALOGCTL) code-ready
 
 migrate:
 	$(CATALOGCTL) migrate $(if $(filter 1,$(CONFIRM_SCHEMA_MIGRATION)),--confirmed,)

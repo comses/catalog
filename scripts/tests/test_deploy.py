@@ -159,17 +159,27 @@ class DeployTest(unittest.TestCase):
         if name == "backup" and self.replace_during_backup:
             self.layout.candidate.write_text(json.dumps({"schema_version": 1, "manifest_sha256": "other"}))
 
-    def deploy(self, target="staging", tag=TAG, *, emergency=False):
-        self.tag = tag
-        deploy.deploy(target, tag, self.manifest_path.parent, emergency=emergency)
+    def deploy(self, target="staging", tag=TAG, *, emergency=False, profile="full"):
+        self.tag = TAG if tag == REVISION else tag
+        deploy.deploy(target, tag, self.manifest_path.parent, emergency=emergency, profile=profile)
 
     def test_deploys_the_matching_manifest_in_phase_order(self):
-        self.deploy("staging", TAG)
+        self.deploy("staging", REVISION)
         self.assertEqual(
             self.phases, ["prepare", "backup", "drain", "migrate", "rebuild", "activate", "validate", "release-report"]
         )
         self.http.assert_not_called()
         self.assertIsNone(self.installed_floor)
+
+    def test_code_profile_runs_preflight_and_activation_instead_of_backup_and_rebuild(self):
+        self.deploy(profile="code")
+        self.assertEqual(self.phases, ["prepare", "code-ready", "activate", "validate", "release-report"])
+
+    def test_code_profile_stops_when_preflight_fails(self):
+        self.fail_phase = "code-ready"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.deploy(profile="code")
+        self.assertEqual(self.phases, ["prepare", "code-ready"])
 
     def test_bootstraps_oras_and_reuses_it_without_path(self):
         self.which.return_value = None
@@ -263,8 +273,10 @@ class DeployTest(unittest.TestCase):
         self.http.assert_not_called()
 
     def test_refuses_build_tags_for_production_and_final_tags_for_staging(self):
-        with self.assertRaisesRegex(CatalogError, "production requires an approved RELEASE"):
-            self.deploy("prod", TAG)
+        for build in (TAG, REVISION):
+            with self.subTest(build=build):
+                with self.assertRaisesRegex(CatalogError, "production requires an approved RELEASE"):
+                    self.deploy("prod", build)
         with self.assertRaisesRegex(CatalogError, "staging requires RELEASE"):
             self.deploy("staging", FINAL_TAG)
         self.lookup.assert_not_called()
@@ -299,7 +311,7 @@ class DeployTest(unittest.TestCase):
 
     def test_emergency_production_deploy_resolves_the_sha_in_ghcr(self):
         self.write_host("prod", "catalog.comses.net")
-        self.deploy("prod", TAG, emergency=True)
+        self.deploy("prod", REVISION, emergency=True)
         self.http.assert_not_called()
         self.assertIn("backup", self.phases)
         self.assertIn("activate", self.phases)

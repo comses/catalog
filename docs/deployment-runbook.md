@@ -61,6 +61,8 @@ CI writes `release-manifest.json` (schema 2) for every published `main` build:
 
 `make prepare` refuses a manifest whose commit is not the checkout's `HEAD`, whose image labels name other commits, or whose support images differ from what the commit renders.
 
+Renovate proposes Dockerfile and Compose image tag and digest updates for manual review. Enable the GitHub App for Catalog to start opening PRs. Changes to PostgreSQL, Redis, or Elasticsearch images follow the separate service transition procedure. [Renovate GitHub App](https://github.com/apps/renovate) · [Service image transitions](#service-image-transitions)
+
 ## 1. Verify the changes locally
 
 Run these commands from the Catalog topic branch on the workstation:
@@ -76,6 +78,12 @@ make cite-check
 make cite-migrations-check
 make test-all
 make deploy-controller-test
+```
+
+Docker CI boots the production image with staging settings and checks a public page, a static asset, and the archive access restrictions through nginx before running the application suite. To reproduce that check locally:
+
+```sh
+make image-build image-check image-smoke CATALOG_IMAGE=catalog:smoke
 ```
 
 When the release changes migrations, database access, search, exports, or visualization data, restore a representative dump and record a baseline:
@@ -187,15 +195,26 @@ Run on the target host from a checkout containing `make deploy` after configurin
 
 If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
 
-After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit from the package's `sha-…` tag:
+After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit SHA from GitHub. The deploy command adds the GHCR tag prefix automatically.
 
 ```sh
-make deploy TARGET=staging RELEASE="sha-${RELEASE_COMMIT}"
+make deploy TARGET=staging RELEASE="$RELEASE_COMMIT"
 ```
 
 Staging pulls the companion manifest from private GHCR. For older staging builds without a companion manifest, use a previously saved manifest or an unexpired historical Actions copy and run the manual phases below. Production takes the approved final GitHub Release tag as described in [Release to production](#6-release-to-production).
 
 Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. It prepares and backs up the active installation, drains it, applies migrations, rebuilds search and visualization data, activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). Finish the staging QA below before approving the manifest for production.
+
+### Deploy image and dependency updates with `PROFILE=code`
+
+Use this profile for a release containing an nginx image update, Catalog base image or locked dependency updates, or a Citation gitlink update limited to dependency files and other stateless assets. The controller checks the complete diff from the host's active release, so intervening application, migration, search, visualization, or service configuration changes can require the full profile.
+
+```sh
+make deploy TARGET=staging RELEASE="$RELEASE_COMMIT" PROFILE=code
+make deploy TARGET=prod RELEASE="$FINAL_TAG" PROFILE=code
+```
+
+Run the production command after staging QA and promotion of the final GitHub Release. This profile uses a verified backup from the last 24 hours and checks for migration changes, validates existing search indexes and aliases, and checks that the candidate can read any cached visualization data before draining. It activates the published image with the existing database, search indexes, and cache. A brief interruption is still expected during application and nginx activation. Run `make backup` if the scheduled backup is missing or too old. Use the default full profile when the changes require data work or when deploying the controller feature itself for the first time.
 
 ### Run the phases manually
 
@@ -246,24 +265,31 @@ Staging serves a `robots.txt` that disallows all crawlers.
 ## 5. Publish the final release
 
 Publishing a final GitHub Release approves its tagged commit for production
-promotion. After staging QA, open **Releases → Draft a new release**, choose
-an unused `vYYYY.MM` or `vYYYY.MM.N` tag, and target the exact commit from the
-staging report. Choose `main` for a new tag only if its tip is that commit.
-If the approved commit is earlier on `main`, publish directly from the
-workstation with the version in `FINAL_TAG` and the approved SHA in
-`RELEASE_COMMIT`:
+promotion. Use the GitHub web UI for the normal release:
+
+1. After staging QA, open **Releases → Draft a new release**. Choose a
+   `vYYYY.MM` or `vYYYY.MM.N` version that has yet to be released. Use an
+   existing tag if it points to the exact commit in the staging report, or
+   create a tag targeting `main` if its tip still matches the report.
+2. Click **Publish release** with the prerelease option cleared. If GitHub
+   release immutability is enabled, attach the manifest fetched in Section 3
+   to the draft before publishing.
+3. Open **Actions → Publish final release** and confirm the run for your
+   release passes. The workflow promotes the existing GHCR image digest
+   and verifies the published `release-manifest.json` against the GHCR
+   copy. Continue to production when the run passes.
+
+Publishing is the operator's approval step. CI prepares the release for
+deployment, then the host deploy command consumes it. The web flow requires
+no `gh release create`, `gh run list`, or `gh run watch` commands. [GitHub release publishing](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#creating-a-release)
+
+If the approved commit is earlier on `main` and has no version tag, the CLI
+can publish a release for that exact SHA in one command. Set `FINAL_TAG` to
+the unused version and `RELEASE_COMMIT` to the SHA from the staging report:
 
 ```sh
 gh release create "$FINAL_TAG" --repo comses/catalog --target "$RELEASE_COMMIT" --generate-notes
 ```
-
-Click **Publish release** for the UI flow. The **Publish final release**
-workflow verifies the tag is on `main`, promotes the existing GHCR image digest
-and attaches `release-manifest.json`. It downloads the published asset and
-compares it byte-for-byte with the GHCR companion manifest. Wait for it to
-pass before deploying the release tag. If GitHub release immutability is
-enabled, attach the manifest fetched in Section 3 to the draft before
-publishing. [GitHub release publishing](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#creating-a-release)
 
 ## 6. Release to production
 
@@ -276,7 +302,7 @@ make deploy TARGET=prod RELEASE="$FINAL_TAG"
 The command downloads the asset from the published final GitHub Release. It checks the manifest revision against the Git tag and the image digest against the GHCR version tag before starting any deployment phase. For a manual release, download the manifest from the verified final GitHub Release, copy it to production and run the phases in Section 4.
 
 Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. No SMTP credentials are required.
-Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and a verified `latest_backup`. The `migrate` result identifies the pre-migration backup; a scheduled backup can become the latest by the time the report runs. Repeat the browser checks through `https://catalog.comses.net`.
+Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and a verified `latest_backup`. The default profile's `migrate` result identifies the pre-migration backup. In `PROFILE=code`, the `code-ready` result names the existing backup verified before drain. A scheduled backup can become the latest by the time the report runs. Repeat the browser checks through `https://catalog.comses.net`.
 
 ### Emergency deployment by build SHA
 
@@ -284,7 +310,7 @@ On an already managed production host, use the full commit SHA of the
 published GHCR build in `RELEASE_COMMIT`:
 
 ```sh
-make deploy TARGET=prod RELEASE="sha-${RELEASE_COMMIT}" EMERGENCY=1
+make deploy TARGET=prod RELEASE="$RELEASE_COMMIT" EMERGENCY=1
 ```
 
 This resolves the image and manifest directly from GHCR and applies the
@@ -365,7 +391,10 @@ Replace the legacy containers after verifying the final dump. Keep the PostgreSQ
 
 ### Prepare while the old site serves
 
-Copy the approved manifest to `$HOME/release-manifest.json` on the target host and install the release selector as in Section 3. Set the host identity in the cutover shell.
+Download `release-manifest.json` from **Assets** on the approved GitHub
+Release. Compare its SHA-256 with the staging report, copy it to
+`$HOME/release-manifest.json` on the target host, and install the release
+selector as in Section 3. Set the host identity in the cutover shell.
 
 On the staging rehearsal host:
 
@@ -667,9 +696,8 @@ cat /srv/backups/comses_model_catalog/last-successful-backup
 
 ### Service image transitions
 
-Database and search-engine upgrades are separate, reviewed transitions, never side effects of a routine release.
-`make prepare` refuses a release whose support image digests differ from the active release's.
-Such an upgrade gets its own runbook when it is planned, with a backup, a tested procedure, and its own approval.
+Routine releases may change the nginx image digest. Deploy an isolated nginx update with [`PROFILE=code`](#deploy-image-and-dependency-updates-with-profilecode).
+Changes to PostgreSQL, Redis, or Elasticsearch images require a separately planned service transition with a backup, tested procedure, and approval. Coordinate that transition before merging its image update PR.
 
 ### Image registry, tags, and footer
 

@@ -219,14 +219,18 @@ class ActivationOperations(CandidateOperations):
                 if active:
                     return {"phase": "activate", "ok": True, "already": True, "release_id": active["release_id"]}
             candidate = self.candidate_state()
-            if candidate["migration_status"] != "succeeded":
-                raise CatalogError("migrate must succeed before activate")
-            if candidate["data_rebuild_status"] != "succeeded":
-                raise CatalogError("rebuild must succeed before activate")
+            code_preflight = candidate.get("code_preflight")
+            if not code_preflight:
+                if candidate["migration_status"] != "succeeded":
+                    raise CatalogError("migrate must succeed before activate")
+                if candidate["data_rebuild_status"] != "succeeded":
+                    raise CatalogError("rebuild must succeed before activate")
             self.require_writers_drained(candidate, self.active_state())
             compose_file = Path(candidate["compose_file"])
             self.manage(compose_file, "migrate", "--check")
-            expected_aliases = candidate.get("search_aliases_after")
+            expected_aliases = (
+                code_preflight["search_aliases"] if code_preflight else candidate.get("search_aliases_after")
+            )
             if not isinstance(expected_aliases, dict) or not expected_aliases:
                 raise CatalogError("candidate has no validated search alias snapshot")
             publishers = self.foreign_http_publishers()

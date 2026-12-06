@@ -191,18 +191,23 @@ def finish_deploy(lock_fd: int) -> None:
         phase(name, lock_fd=lock_fd)
 
 
-def deploy(target: str, tag: str, destination: Path, *, emergency: bool = False) -> None:
+def deploy(target: str, tag: str, destination: Path, *, emergency: bool = False, profile: str = "full") -> None:
+    if profile not in {"full", "code"}:
+        raise CatalogError("set PROFILE=full or PROFILE=code")
     if target not in {"staging", "prod"}:
         raise CatalogError("set TARGET=staging or TARGET=prod")
-    build_tag = tag.startswith("sha-") and REVISION_RE.fullmatch(tag[4:])
-    if emergency and (target != "prod" or not build_tag):
-        raise CatalogError("EMERGENCY=1 requires TARGET=prod RELEASE=sha-<full 40-character lowercase Git commit>")
-    if target == "staging" and not build_tag:
-        raise CatalogError("staging requires RELEASE=sha-<full 40-character lowercase Git commit>")
+    build_revision = tag.removeprefix("sha-")
+    is_build = REVISION_RE.fullmatch(build_revision) is not None
+    if emergency and (target != "prod" or not is_build):
+        raise CatalogError("EMERGENCY=1 requires TARGET=prod RELEASE=<full 40-character lowercase Git commit>")
+    if target == "staging" and not is_build:
+        raise CatalogError("staging requires RELEASE=<full 40-character lowercase Git commit>")
     if target == "prod" and not emergency and not FINAL_TAG_RE.fullmatch(tag):
         raise CatalogError(
             "production requires an approved RELEASE=vYYYY.MM or RELEASE=vYYYY.MM.N, or EMERGENCY=1 with a build SHA"
         )
+    if is_build:
+        tag = f"sha-{build_revision}"
 
     layout = Layout.from_environment()
     if not layout.active.is_file():
@@ -233,6 +238,10 @@ def deploy(target: str, tag: str, destination: Path, *, emergency: bool = False)
         for stage in ("restore_status", "migration_status", "data_rebuild_status"):
             if candidate.get(stage) in {"failed", "in_progress"}:
                 raise CatalogError(f"candidate {stage} requires recovery; inspect make status and the runbook")
+        if profile == "code":
+            for name in ("code-ready", "activate", "validate", "release-report"):
+                phase(name, lock_fd=lock_fd)
+            return
         if candidate.get("migration_started_at"):
             # Migration retries use the pre-migration backup retained by the controller.
             finish_deploy(lock_fd)
@@ -257,6 +266,7 @@ def main() -> int:
                 os.environ.get("RELEASE", ""),
                 Path(directory),
                 emergency=os.environ.get("EMERGENCY") == "1",
+                profile=os.environ.get("PROFILE") or "full",
             )
     except (CatalogError, OSError, ValueError, subprocess.CalledProcessError) as error:
         log(f"ERROR: {error}")
