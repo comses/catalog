@@ -191,6 +191,11 @@ class ActivationOperations(CandidateOperations):
             log(f"ERROR: runtime recovery failed: {error}")
             return False
 
+    @staticmethod
+    def needs_visualization_refresh(candidate: dict[str, Any]) -> bool:
+        preflight = candidate.get("code_preflight") or {}
+        return bool(candidate.get("search_reused") or preflight.get("visualization_cache") == "refresh")
+
     def settle_failed_activation(
         self, active: dict[str, Any] | None, candidate: dict[str, Any], candidate_compose: Path
     ) -> str | None:
@@ -204,6 +209,16 @@ class ActivationOperations(CandidateOperations):
                 log(f"ERROR: stopping the candidate's writers failed: {error}")
                 return None
             return "kept-down"
+        if active and self.needs_visualization_refresh(candidate):
+            try:
+                self.stop_writers(candidate_compose)
+                active_compose = self.verify_release_artifact(active, "active")
+                self.compose(active_compose, "up", "-d", "--wait", "redis", capture=False)
+                # The previous release may not decode data written by the candidate.
+                self.manage(candidate_compose, "populate_visualization_cache", "--invalidate")
+            except Exception as error:
+                log(f"ERROR: could not clear the candidate's visualization cache before recovery: {error}")
+                return None
         if not self.restore_runtime(active, candidate_compose):
             return None
         if active:
@@ -254,6 +269,9 @@ class ActivationOperations(CandidateOperations):
             }
             self.write_journal(journal)
             try:
+                if self.needs_visualization_refresh(candidate):
+                    self.manage(compose_file, "populate_visualization_cache", "--invalidate")
+                    self.manage(compose_file, "populate_visualization_cache")
                 # A recovered earlier attempt restored the previous release's aliases, so the start switches them again.
                 self.start_release(compose_file, expected_aliases, validate_search=True)
                 new_active = {

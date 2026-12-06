@@ -55,6 +55,8 @@ class SearchOperations(BackupOperations):
 
     def set_alias_targets(self, compose_file: Path, targets: dict[str, str]) -> None:
         current = self.alias_targets(compose_file)
+        if current == targets:
+            return
         actions: list[dict[str, dict[str, str]]] = []
         for alias, index_name in current.items():
             if alias in targets or alias in MANAGED_ALIASES or alias.startswith("autocomplete_"):
@@ -90,13 +92,23 @@ class SearchOperations(BackupOperations):
                     "ok": True,
                     "already": True,
                     "aliases": candidate.get("search_aliases_after", {}),
+                    "search_reused": candidate.get("search_reused", False),
                 }
             if candidate["data_rebuild_status"] != "pending":
                 raise CatalogError(f"candidate rebuild status is {candidate['data_rebuild_status']}")
-            self.require_writers_drained(candidate, self.active_state())
+            active = self.active_state()
+            self.require_writers_drained(candidate, active)
             compose_file = Path(candidate["compose_file"])
             self.compose(compose_file, "up", "-d", "--wait", *DEPENDENCY_SERVICES, capture=False)
-            self.restore_active_aliases(compose_file)
+            reuse_search = bool(
+                active
+                and active.get("search_aliases")
+                and candidate.get("stateful_image_updates")
+                and not candidate.get("migration_applied")
+                and not self.code_profile_changes(active, candidate, allow_stateful_pins=True)
+            )
+            if not reuse_search:
+                self.restore_active_aliases(compose_file)
             before = self.alias_targets(compose_file)
             candidate = self.update_candidate(
                 candidate,
@@ -105,7 +117,15 @@ class SearchOperations(BackupOperations):
                 data_rebuild_started_at=utc_now(),
             )
             try:
-                after = self.rebuild_search(compose_file)
+                if reuse_search and before == active["search_aliases"]:
+                    try:
+                        self.manage(compose_file, "validate_search_indexes")
+                    except CatalogError:
+                        log("Existing search indexes did not pass validation; rebuilding search")
+                        reuse_search = False
+                else:
+                    reuse_search = False
+                after = before if reuse_search else self.rebuild_search(compose_file)
             except Exception as error:
                 with contextlib.suppress(Exception):
                     self.set_alias_targets(compose_file, before)
@@ -121,6 +141,10 @@ class SearchOperations(BackupOperations):
                 data_rebuild_status="succeeded",
                 data_rebuild_completed_at=utc_now(),
                 search_aliases_after=after,
+                search_reused=reuse_search,
             )
-            log("Search indexes and visualization cache rebuilt and validated")
-            return {"phase": "rebuild", "ok": True, "aliases": after}
+            if reuse_search:
+                log("Existing search indexes validated; visualization cache will refresh during activation")
+            else:
+                log("Search indexes and visualization cache rebuilt and validated")
+            return {"phase": "rebuild", "ok": True, "aliases": after, "search_reused": reuse_search}

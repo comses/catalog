@@ -134,26 +134,30 @@ services:
       retries: 5
 YAML
     compose=(docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${temporary}/staging.yml" -f "${temporary}/smoke.yml")
-    # shellcheck disable=SC2317 # Invoked by the exit trap.
-    cleanup_smoke() {
-        local status="$1"
-        if (( status != 0 )); then
+    trap '
+        if (( $? != 0 )); then
             "${compose[@]}" logs --no-color --tail 100 >&2 || true
         fi
         "${compose[@]}" down --volumes
-    }
-    trap 'cleanup_smoke "$?"' EXIT
+    ' EXIT
     "${compose[@]}" up -d --wait --wait-timeout 90 db redis elasticsearch
     "${compose[@]}" run --rm --no-deps scheduler python3 manage.py migrate --noinput
     "${compose[@]}" run --rm --no-deps scheduler python3 manage.py configure_archive_reader
     "${compose[@]}" up -d --wait --wait-timeout 60 nginx
     # shellcheck disable=SC2016 # Commands expand inside the nginx container.
     "${compose[@]}" exec -T nginx sh -ec '
-        test "$(curl -sS --max-time 10 -H "Host: staging-catalog.comses.net" -o /tmp/catalog-home -w "%{http_code}" http://127.0.0.1/)" = 200
+        request() {
+            curl -sS --max-time 10 -H "Host: staging-catalog.comses.net" "$@"
+        }
+        test "$(request -o /tmp/catalog-home -w "%{http_code}" http://127.0.0.1/)" = 200
         grep -q "CoMSES Catalog" /tmp/catalog-home
-        test "$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1/static/admin/css/base.css)" = 200
-        test "$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1/admin/)" = 404
-        test "$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1/)" = 405
+        test "$(request -o /dev/null -w "%{http_code}" http://127.0.0.1/static/admin/css/base.css)" = 200
+        for path in /admin/ /curator/export/ /merges/ /api/publications/ /accounts/login/; do
+            test "$(request -o /dev/null -w "%{http_code}" "http://127.0.0.1$path")" = 404
+        done
+        test "$(request -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1/)" = 405
+        request -f http://127.0.0.1/robots.txt > /tmp/catalog-robots
+        grep -Fxq "Disallow: /" /tmp/catalog-robots
     '
 )
 

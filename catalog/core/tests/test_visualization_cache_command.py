@@ -1,4 +1,7 @@
+import io
+import pickle
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
 from django.core.cache import cache
@@ -80,3 +83,23 @@ class PopulateVisualizationCacheCommandTest(TestCase):
 
         self.assertIsInstance(cache.get("publications"), pd.DataFrame)
         self.assertIsNone(cache.get("stale-derived-value"))
+
+    def test_check_reports_incompatible_cache_without_modifying_it(self):
+        cache.set("publications", "stale")
+        stdout = io.StringIO()
+        call_command("populate_visualization_cache", check=True, stdout=stdout)
+        self.assertEqual(stdout.getvalue(), "incompatible\n")
+        self.assertEqual(cache.get("publications"), "stale")
+
+    def test_check_handles_cache_decoding_errors(self):
+        stdout = io.StringIO()
+        with patch.object(cache, "get_many", side_effect=pickle.UnpicklingError):
+            call_command("populate_visualization_cache", check=True, stdout=stdout)
+        self.assertEqual(stdout.getvalue(), "incompatible\n")
+
+    def test_invalidate_removes_only_visualization_data(self):
+        cache.set("publications", "stale")
+        cache.set("unrelated", "keep")
+        call_command("populate_visualization_cache", invalidate=True)
+        self.assertIsNone(cache.get("publications"))
+        self.assertEqual(cache.get("unrelated"), "keep")

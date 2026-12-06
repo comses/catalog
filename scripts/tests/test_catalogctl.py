@@ -686,7 +686,7 @@ class ControllerTestCase(unittest.TestCase):
             with (
                 self.subTest(active_support=active_support),
                 self.prepare_environment(active_support=active_support),
-                self.assertRaisesRegex(catalogctl.CatalogError, "outside nginx"),
+                self.assertRaisesRegex(catalogctl.CatalogError, "separate service transition"),
             ):
                 self.controller.prepare(manifest_path)
 
@@ -703,6 +703,58 @@ class ControllerTestCase(unittest.TestCase):
             )
         run.assert_called_with(new, "pull", "nginx", capture=False)
 
+    def test_same_major_stateful_image_updates_verify_pinned_binaries(self) -> None:
+        active = Path("old.yml")
+        candidate = Path("new.yml")
+        previous = {"db": "postgres:18@sha256:" + "1" * 64, "redis": "redis:8.10.1@sha256:" + "2" * 64}
+        proposed = {"db": "postgres:18@sha256:" + "3" * 64, "redis": "redis:8.12.1@sha256:" + "4" * 64}
+        versions = [
+            "postgres (PostgreSQL) 18.5 (Debian 18.5-1)",
+            "postgres (PostgreSQL) 18.6 (Debian 18.6-1)",
+            "Redis server v=8.10.1 sha=00000000:0",
+            "Redis server v=8.12.1 sha=00000000:0",
+        ]
+        with (
+            mock.patch.object(self.controller, "support_service_images", return_value=previous),
+            mock.patch.object(self.controller, "compose") as compose,
+            mock.patch.object(self.controller, "command_output", side_effect=versions) as version,
+        ):
+            self.assertEqual(
+                self.controller.check_support_image_transition(active, candidate, proposed), ["db", "redis"]
+            )
+        compose.assert_called_once_with(candidate, "pull", "db", "redis", capture=False)
+        self.assertEqual(
+            [call.args[0][-2] for call in version.call_args_list],
+            [
+                previous["db"],
+                proposed["db"],
+                previous["redis"],
+                proposed["redis"],
+            ],
+        )
+
+    def test_stateful_digest_cannot_hide_a_major_version_change(self) -> None:
+        previous = {"redis": "redis:8.10.1@sha256:" + "1" * 64}
+        proposed = {"redis": "redis:8.12.1@sha256:" + "2" * 64}
+        with (
+            mock.patch.object(self.controller, "support_service_images", return_value=previous),
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(
+                self.controller, "command_output", side_effect=["Redis server v=8.10.1", "Redis server v=9.0.1"]
+            ),
+            self.assertRaisesRegex(catalogctl.CatalogError, "unexpected redis version"),
+        ):
+            self.controller.check_support_image_transition(Path("old.yml"), Path("new.yml"), proposed)
+
+    def test_elasticsearch_image_change_still_requires_a_separate_transition(self) -> None:
+        with (
+            mock.patch.object(self.controller, "support_service_images", return_value={"elasticsearch": "es:8"}),
+            mock.patch.object(self.controller, "compose") as compose,
+            self.assertRaisesRegex(catalogctl.CatalogError, "unsupported service image change"),
+        ):
+            self.controller.check_support_image_transition(Path("old.yml"), Path("new.yml"), {"elasticsearch": "es:9"})
+        compose.assert_not_called()
+
     def test_code_profile_allows_nginx_and_dependency_pins_but_rejects_data_changes(self) -> None:
         active = {"bundle_revision": "old", "citation_revision": "old-citation"}
         candidate = {"bundle_revision": "new", "citation_revision": "new-citation"}
@@ -713,7 +765,14 @@ class ControllerTestCase(unittest.TestCase):
             elif cwd == self.controller.root / "citation":
                 output = "uv.lock\0citation/models.py\0"
             else:
-                output = "staging.yml\0deploy/images/django.Dockerfile\0citation\0catalog/core/visualization/data_access.py\0"
+                paths = [
+                    "staging.yml",
+                    "deploy/images/django.Dockerfile",
+                    "deploy/nginx/catalog-haproxy.conf",
+                    "citation",
+                    "catalog/core/visualization/data_access.py",
+                ]
+                output = "\0".join([*paths, ""])
             return subprocess.CompletedProcess(args, 0, output)
 
         with mock.patch.object(self.controller.runner, "run", side_effect=git):
@@ -742,14 +801,51 @@ class ControllerTestCase(unittest.TestCase):
             with self.assertRaisesRegex(catalogctl.CatalogError, "migration check failed"):
                 self.controller.code_ready()
             stop.assert_not_called()
-            manage.side_effect = None
-            self.controller.code_ready()
+            manage.side_effect = [None, None, None, subprocess.CompletedProcess([], 0, "incompatible\n")]
+            result = self.controller.code_ready()
             stop.assert_called_once()
+            self.assertEqual(manage.call_args.args[1:], ("populate_visualization_cache", "--check"))
+            self.assertEqual(result["visualization_cache"], "refresh")
         candidate = self.controller.candidate_state()
         self.assertEqual(candidate["code_preflight"]["search_aliases"], aliases)
         self.assertEqual(candidate["drain_status"], "drained")
         self.assertEqual(candidate["migration_status"], "unmigrated")
         self.assertEqual(candidate["data_rebuild_status"], "pending")
+
+    def test_only_stateful_image_pins_are_eligible_for_search_reuse_in_base_compose(self) -> None:
+        active = {"bundle_revision": "old"}
+        candidate = {"bundle_revision": "new"}
+        pin = "    image: redis:8@sha256:"
+        previous = f"services:\n  redis:\n{pin}{'a' * 64}\n"
+        proposed = f"services:\n  redis:\n{pin}{'b' * 64}\n"
+
+        for source, expected in ((proposed, []), (proposed + "    restart: always\n", ["base.yml"])):
+            with (
+                self.subTest(source=source),
+                mock.patch.object(
+                    self.controller.runner,
+                    "run",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0, "base.yml\0"),
+                        subprocess.CompletedProcess([], 0, previous),
+                        subprocess.CompletedProcess([], 0, source),
+                    ],
+                ),
+            ):
+                self.assertEqual(
+                    self.controller.code_profile_changes(active, candidate, allow_stateful_pins=True), expected
+                )
+
+    def test_code_preflight_refuses_stateful_image_updates_before_draining(self) -> None:
+        self.provision()
+        self.write_active()
+        self.write_candidate(drain_status="pending", stateful_image_updates=["db", "redis"])
+        with (
+            mock.patch.object(self.controller, "drain") as drain,
+            self.assertRaisesRegex(catalogctl.CatalogError, "require PROFILE=full"),
+        ):
+            self.controller.code_ready()
+        drain.assert_not_called()
 
     def test_a_locked_candidate_cannot_be_replaced(self) -> None:
         self.provision()
@@ -1199,7 +1295,7 @@ class ControllerTestCase(unittest.TestCase):
 
     def test_migrate_reports_whether_a_failure_changed_the_database(self) -> None:
         for failing, message, applied in (
-            (("makemigrations", "--check", "--dry-run"), "make start restores the previous release", False),
+            (("makemigrations", "--check", "--dry-run"), "make start to restart the previous release", False),
             (("migrate", "--noinput"), "may be partly migrated", True),
         ):
             with self.subTest(failing=failing):
@@ -1329,12 +1425,13 @@ class ControllerTestCase(unittest.TestCase):
         from catalogctl import backup as backup_module
 
         with (
-            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "compose") as compose,
             mock.patch.object(backup_module, "fsync_directory", side_effect=OSError("interrupted")),
             mock.patch.object(self.controller, "manage") as manage,
         ):
             with self.assertRaises(OSError):
                 self.controller.migrate(True)
+        compose.assert_not_called()
         manage.assert_not_called()
         candidate = catalogctl.require_json(self.layout.candidate)
         self.assertFalse(candidate.get("migration_started_at"))
@@ -1349,7 +1446,7 @@ class ControllerTestCase(unittest.TestCase):
         self.assertFalse(directory.exists())
         self.assertTrue((self.layout.backups / receipt["archive"]).exists())
 
-    def test_migration_records_backup_and_start_before_sql(self):
+    def test_migration_records_backup_and_start_before_starting_dependencies(self):
         self.provision()
         active = self.write_active()
         self.write_backup(active)
@@ -1362,11 +1459,12 @@ class ControllerTestCase(unittest.TestCase):
             raise KeyboardInterrupt()
 
         with (
-            mock.patch.object(self.controller, "compose"),
-            mock.patch.object(self.controller, "manage", side_effect=interrupted),
+            mock.patch.object(self.controller, "compose", side_effect=interrupted),
+            mock.patch.object(self.controller, "manage") as manage,
             self.assertRaises(KeyboardInterrupt),
         ):
             self.controller.migrate(True)
+        manage.assert_not_called()
         self.assertEqual(catalogctl.require_json(self.layout.candidate)["migration_status"], "in_progress")
 
     def test_cleanup_interruption_leaves_journal_for_idempotent_completion(self):
@@ -1437,6 +1535,25 @@ class ControllerTestCase(unittest.TestCase):
         self.assertEqual(candidate["data_rebuild_status"], "succeeded")
         self.assertEqual(candidate["search_aliases_before"], old_aliases)
         self.assertEqual(candidate["search_aliases_after"], new_aliases)
+
+    def test_same_major_stateful_update_reuses_validated_search(self) -> None:
+        self.provision()
+        aliases = {"publication": "publication-active"}
+        active = self.write_active(search_aliases=aliases)
+        self.write_candidate(migration_status="succeeded", drain_status="drained", stateful_image_updates=["redis"])
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "code_profile_changes", return_value=[]) as changes,
+            mock.patch.object(self.controller, "manage") as manage,
+            mock.patch.object(self.controller, "alias_targets", return_value=aliases),
+            mock.patch.object(self.controller, "rebuild_search") as rebuild,
+        ):
+            result = self.controller.rebuild()
+        changes.assert_called_once_with(active, mock.ANY, allow_stateful_pins=True)
+        self.assertTrue(result["search_reused"])
+        self.assertEqual(result["aliases"], aliases)
+        rebuild.assert_not_called()
+        manage.assert_called_once_with(mock.ANY, "validate_search_indexes")
 
     def test_archive_rebuild_provisions_web_role_before_indexing(self) -> None:
         release = Path(self.temporary.name) / "archive-release"
@@ -1581,15 +1698,54 @@ class ControllerTestCase(unittest.TestCase):
         self.provision()
         aliases = {"publication": "publication-active"}
         self.write_active(search_aliases=aliases)
-        self.write_candidate(drain_status="drained", code_preflight={"search_aliases": aliases})
+        self.write_candidate(
+            drain_status="drained", code_preflight={"search_aliases": aliases, "visualization_cache": "refresh"}
+        )
         with (
-            mock.patch.object(self.controller, "manage"),
+            mock.patch.object(self.controller, "manage") as manage,
             mock.patch.object(self.controller, "foreign_http_publishers", return_value=[]),
             mock.patch.object(self.controller, "start_release") as start,
         ):
             self.controller.activate()
+        self.assertEqual(
+            [call.args[1:] for call in manage.call_args_list],
+            [
+                ("migrate", "--check"),
+                ("populate_visualization_cache", "--invalidate"),
+                ("populate_visualization_cache",),
+            ],
+        )
         start.assert_called_once_with(mock.ANY, aliases, validate_search=True)
         self.assertEqual(self.controller.active_state()["search_aliases"], aliases)
+
+    def test_recovery_drops_refreshed_visualization_data_before_starting_the_previous_release(self) -> None:
+        self.provision()
+        active = self.write_active()
+        candidate = self.write_candidate(search_reused=True)
+        compose_file = Path(candidate["compose_file"])
+
+        with (
+            mock.patch.object(self.controller, "snapshot_logs"),
+            mock.patch.object(self.controller, "stop_writers"),
+            mock.patch.object(self.controller, "compose") as compose,
+            mock.patch.object(self.controller, "manage") as manage,
+            mock.patch.object(self.controller, "restore_runtime", return_value=True) as restore,
+        ):
+            commands = mock.Mock()
+            commands.attach_mock(compose, "compose")
+            commands.attach_mock(manage, "manage")
+            commands.attach_mock(restore, "restore")
+            result = self.controller.settle_failed_activation(active, candidate, compose_file)
+
+        self.assertEqual(result, "restored-previous")
+        self.assertEqual(
+            commands.mock_calls,
+            [
+                mock.call.compose(Path(active["compose_file"]), "up", "-d", "--wait", "redis", capture=False),
+                mock.call.manage(compose_file, "populate_visualization_cache", "--invalidate"),
+                mock.call.restore(active, compose_file),
+            ],
+        )
 
     def test_activation_switches_search_to_the_validated_generation_after_a_recovery(self) -> None:
         self.provision()

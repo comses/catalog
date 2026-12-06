@@ -61,7 +61,7 @@ CI writes `release-manifest.json` (schema 2) for every published `main` build:
 
 `make prepare` refuses a manifest whose commit is not the checkout's `HEAD`, whose image labels name other commits, or whose support images differ from what the commit renders.
 
-Renovate proposes Dockerfile and Compose image tag and digest updates for manual review. Enable the GitHub App for Catalog to start opening PRs. Changes to PostgreSQL, Redis, or Elasticsearch images follow the separate service transition procedure. [Renovate GitHub App](https://github.com/apps/renovate) · [Service image transitions](#service-image-transitions)
+Renovate proposes Dockerfile and Compose image tag and digest updates for manual review. Enable the GitHub App for Catalog to start opening PRs. Same-major PostgreSQL and Redis updates use the full deployment profile and staging QA. [Renovate GitHub App](https://github.com/apps/renovate) · [Service image transitions](#service-image-transitions)
 
 ## 1. Verify the changes locally
 
@@ -203,18 +203,18 @@ make deploy TARGET=staging RELEASE="$RELEASE_COMMIT"
 
 Staging pulls the companion manifest from private GHCR. For older staging builds without a companion manifest, use a previously saved manifest or an unexpired historical Actions copy and run the manual phases below. Production takes the approved final GitHub Release tag as described in [Release to production](#6-release-to-production).
 
-Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. It prepares and backs up the active installation, drains it, applies migrations, rebuilds search and visualization data, activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). Finish the staging QA below before approving the manifest for production.
+Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. The default profile backs up and drains the active installation, applies pending migrations, and prepares search and visualization data before activation. Eligible same-major PostgreSQL and Redis updates reuse validated search indexes. The command then activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). Finish the staging QA below before approving the manifest for production.
 
 ### Deploy image and dependency updates with `PROFILE=code`
 
-Use this profile for a release containing an nginx image update, Catalog base image or locked dependency updates, or a Citation gitlink update limited to dependency files and other stateless assets. The controller checks the complete diff from the host's active release, so intervening application, migration, search, visualization, or service configuration changes can require the full profile.
+Use this profile for a release containing an nginx image or `deploy/nginx/catalog-haproxy.conf` update, Catalog base image or locked dependency updates, or a Citation gitlink update limited to dependency files and other stateless assets. The controller checks the complete diff from the host's active release, so intervening application, migration, search, visualization, or other service configuration changes can require the full profile.
 
 ```sh
 make deploy TARGET=staging RELEASE="$RELEASE_COMMIT" PROFILE=code
 make deploy TARGET=prod RELEASE="$FINAL_TAG" PROFILE=code
 ```
 
-Run the production command after staging QA and promotion of the final GitHub Release. This profile uses a verified backup from the last 24 hours and checks for migration changes, validates existing search indexes and aliases, and checks that the candidate can read any cached visualization data before draining. It activates the published image with the existing database, search indexes, and cache. A brief interruption is still expected during application and nginx activation. Run `make backup` if the scheduled backup is missing or too old. Use the default full profile when the changes require data work or when deploying the controller feature itself for the first time.
+Run the production command after staging QA and promotion of the final GitHub Release. This profile uses a verified backup from the last 24 hours and checks migrations, existing search indexes, aliases, and visualization cache readability before draining. If the candidate cannot decode the old visualization data, activation replaces only the visualization keys using data from PostgreSQL. Search indexes stay in place. Check the visualization page during staging QA. A brief interruption is still expected during activation. Run `make backup` if the scheduled backup is missing or too old. Use the default full profile when the changes require schema or search work or when deploying the controller feature itself for the first time.
 
 ### Run the phases manually
 
@@ -247,8 +247,8 @@ make release-report
 `prepare` checks out the pinned Citation commit, pulls and verifies the image, and renders the candidate while the current release keeps serving.
 `backup` takes a fresh dump of the running release and verifies it; `migrate` refuses unless such a backup exists from the last 24 hours, taken before any earlier migration attempt.
 `drain` stops the scheduler, then Django, and removes their containers, so a daemon restart or reboot cannot bring them back; the site is unavailable from here until `activate` succeeds.
-`migrate` prints and records the migration plan, then applies it explicitly and records whether anything was applied.
-`rebuild` builds new search generations, validates their counts, switches the public alias and detaches obsolete curator and lookup aliases, and refreshes the visualization cache.
+`migrate` verifies and retains the active release's backup before it starts or replaces dependency containers. It prints and records the migration plan, applies pending migrations, and records whether anything was applied.
+`rebuild` normally builds new search generations, validates their counts, switches the public alias, detaches obsolete curator and lookup aliases, and refreshes the visualization cache. Eligible PostgreSQL and Redis updates report `search_reused: true` and keep the existing search generations.
 `activate` switches search to the generation `rebuild` validated, starts the new release, waits for every service's healthcheck, requests a page through nginx, then records it as active and keeps the previous release for rollback.
 `validate` confirms that every required service is healthy, that the running containers use the manifest's images and commit, that no migrations are pending, that search validates, and that nginx answers.
 
@@ -498,18 +498,19 @@ make release-report
 | `prepare`, `backup` | nothing changed; the release keeps serving | fix the cause and rerun |
 | `restore` | the temporary and retained database names are recorded before anything is created | `candidate-retry`, then rerun `restore`: a populated copy whose swap never started is dropped, a swap that lost its second rename is finished, and a completed swap that was never recorded is recorded |
 | `drain` | some writers may be stopped | `make start`, investigate, rerun from `drain` |
-| `migrate`, before any change | the result says no change was applied | `make start` restores the previous release; fix, `CONFIRM_CANDIDATE_RETRY=1 make candidate-retry`, rerun from `drain` |
+| `migrate`, before schema changes | dependency images may have changed; Django migrations have yet to run | inspect service logs and keep the pre-deploy backup. If the attempt was interrupted and is still in progress, confirm it has stopped and run `CONFIRM_CANDIDATE_RETRY=1 make candidate-retry` before `make start`. Restart the previous release with `make start`. Before redeploying, fix the cause and reset any remaining failed candidate with `candidate-retry` |
 | `migrate`, while applying | the database may be partly migrated; the site stays down | investigate; `candidate-retry`, then rerun `migrate` or `prepare` a fixed release; or recover data as below |
 | `rebuild` | previous search aliases restored when Elasticsearch answers | investigate, `candidate-retry` (starts the database, Redis, and Elasticsearch, then restores the aliases), rerun `rebuild`, or `prepare` a fixed release and run `migrate` and `rebuild` for it |
 | `activate` | the candidate's logs are kept in `docker/deploy/reports/`; if the release applied migrations, its writers are stopped and the site stays down; otherwise the previous runtime and its search aliases are restored and checked; an interruption after the new runtime was verified leaves a journal that `make recover` finishes | read the error and the kept logs; `make recover` if a journal remains; fix and rerun `activate`, `prepare` a fixed release and run `migrate`, `rebuild`, and `activate` for it, or follow the recovery policy |
 | `validate` | the new release is active | investigate; `make rollback` if the schema allows (it rebuilds the previous release's search, about seven minutes) |
 
 Always read `make status` before acting.
+If activation fails during a cache-only refresh and the database schema still supports the previous release, recovery starts the previous Redis image, clears the candidate's visualization keys, and restarts the previous release. The previous application regenerates its visualization cache as requests arrive.
 After an SSH interruption, check `pgrep -af 'python3 -m catalogctl'` and wait for a running controller instead of starting another phase.
 A failed or interrupted restore, migration, or rebuild locks its candidate until `CONFIRM_CANDIDATE_RETRY=1 make candidate-retry` records an explicit retry.
 After that retry, `make prepare` may replace the candidate with a fixed release.
-The first migration attempt requires a verified backup of the active release no more than 24 hours old.
-Before migration starts, the controller retains that backup and records its identity together with the attempt timestamp.
+The first migration attempt on a managed host requires a verified backup of the active release no more than 24 hours old.
+Before starting candidate dependencies, the controller retains that backup and records its identity together with the attempt timestamp.
 Retries and replacement candidates reverify the retained backup without aging out that selection; backups taken after the attempt began cannot replace it.
 Older interrupted candidates without a recorded selection require a verified backup from the 24 hours preceding their original attempt.
 If no such backup survives, preserve the installation and follow the recovery policy rather than clearing migration history.
@@ -696,8 +697,13 @@ cat /srv/backups/comses_model_catalog/last-successful-backup
 
 ### Service image transitions
 
-Routine releases may change the nginx image digest. Deploy an isolated nginx update with [`PROFILE=code`](#deploy-image-and-dependency-updates-with-profilecode).
-Changes to PostgreSQL, Redis, or Elasticsearch images require a separately planned service transition with a backup, tested procedure, and approval. Coordinate that transition before merging its image update PR.
+Routine releases may update digest-pinned PostgreSQL and Redis images within the same major version. The controller checks the numeric tags and confirms the major versions reported by the active and candidate images before taking the site offline. Use the standard `make deploy` command (the default `PROFILE=full`). It takes a fresh PostgreSQL backup and retains it against ordinary pruning before replacing either container. If the release changes only known stateless files and these image pins, applies no schema migrations, and the existing search indexes and aliases pass validation, the deploy reuses search and refreshes the visualization cache during activation. Otherwise it runs the regular rebuild.
+
+Deploy to staging first and run the staging QA above. Check the `migrate` result for the pre-deploy backup and the `validate` output for a healthy `db` and `redis` running their expected pins. Compare database and search counts with the previous release report and check that the visualization page loads after the cache refresh. Publish the GitHub Release only after those checks pass for the exact staging commit.
+
+PostgreSQL and Redis major upgrades, image variant changes, and Elasticsearch image changes require a separate service transition. Plan the transition before merging the pin into `main`.
+
+Deploy an isolated nginx image or configuration update with [`PROFILE=code`](#deploy-image-and-dependency-updates-with-profilecode).
 
 ### Image registry, tags, and footer
 

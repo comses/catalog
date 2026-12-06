@@ -36,6 +36,11 @@ from .constants import (
 from .manifest import load_manifest, release_id
 from .search import SearchOperations
 
+ROUTINE_SUPPORT_UPDATES = {
+    "db": ("postgres", "postgres", r"^postgres \(PostgreSQL\) (\d+)\."),
+    "redis": ("redis", "redis-server", r"^Redis server v=(\d+)\."),
+}
+
 
 class CandidateOperations(SearchOperations):
     """A candidate is prepared while the current release serves and locked once it changes the host."""
@@ -53,16 +58,56 @@ class CandidateOperations(SearchOperations):
 
     def check_support_image_transition(
         self, active_compose: Path, compose_file: Path, proposed: dict[str, str]
-    ) -> None:
+    ) -> list[str]:
         previous = self.support_service_images(active_compose)
-        if previous.keys() != proposed.keys() or any(
-            image != proposed[name] for name, image in previous.items() if name != "nginx"
-        ):
+        if previous.keys() != proposed.keys():
+            raise CatalogError("support service list changed; follow the runbook's service image transitions")
+        changed = sorted(name for name, image in proposed.items() if image != previous[name])
+        unsupported = [name for name in changed if name != "nginx" and name not in ROUTINE_SUPPORT_UPDATES]
+        if unsupported:
             raise CatalogError(
-                "support services or image digests changed outside nginx; follow the runbook's service image transitions"
+                f"unsupported service image change for {', '.join(unsupported)}; "
+                "follow the runbook's service image transitions"
             )
-        if previous.get("nginx") != proposed.get("nginx"):
-            self.compose(compose_file, "pull", "nginx", capture=False)
+        stateful = [name for name in changed if name in ROUTINE_SUPPORT_UPDATES]
+        majors: dict[str, str] = {}
+        for name in stateful:
+            repository, _, _ = ROUTINE_SUPPORT_UPDATES[name]
+            tag = rf"{repository}:(\d+)(?:\.\d+){{0,2}}@sha256:[0-9a-f]{{64}}"
+            old_tag = re.fullmatch(tag, previous[name])
+            new_tag = re.fullmatch(tag, proposed[name])
+            if not old_tag or not new_tag or old_tag[1] != new_tag[1]:
+                raise CatalogError(
+                    f"{name} requires a separate service transition; routine updates use the same major "
+                    f"and a numeric {repository} tag"
+                )
+            majors[name] = new_tag[1]
+        if changed:
+            self.compose(compose_file, "pull", *changed, capture=False)
+        for name in stateful:
+            _, binary, version_pattern = ROUTINE_SUPPORT_UPDATES[name]
+            for image in (previous[name], proposed[name]):
+                version = self.command_output(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "--pull=never",
+                        "--network",
+                        "none",
+                        "--entrypoint",
+                        binary,
+                        image,
+                        "--version",
+                    ]
+                )
+                match = re.match(version_pattern, version)
+                if not match or match[1] != majors[name]:
+                    raise CatalogError(
+                        f"{image} reports unexpected {name} version {version!r}; use a separate service transition"
+                    )
+            log(f"Prepared same-major {name} image update; deploy with PROFILE=full")
+        return stateful
 
     def require_empty_runtime(self) -> None:
         label = f"label=com.docker.compose.project={self.host().project_name}"
@@ -185,6 +230,7 @@ class CandidateOperations(SearchOperations):
                     "already": True,
                     "release_id": candidate_id,
                     "manifest_sha256": manifest_sha256,
+                    "stateful_image_updates": existing.get("stateful_image_updates", []),
                 }
             # A finished stage is a host fact the replacement inherits; only an unsettled one locks the candidate.
             if existing and any(
@@ -232,10 +278,11 @@ class CandidateOperations(SearchOperations):
             support_images = sorted(set(support_services.values()))
             if support_images != sorted(manifest["support_images"]):
                 raise CatalogError("the rendered support images differ from the release manifest")
+            stateful_updates = []
             if active:
                 active_compose = self.verify_release_artifact(active, "active")
                 self.require_archive_compatible_release(active_compose, compose_file)
-                self.check_support_image_transition(active_compose, compose_file, support_services)
+                stateful_updates = self.check_support_image_transition(active_compose, compose_file, support_services)
             if sha256_tree(release_dir, excluded={"docker-compose.yml"}) != bundle_sha256:
                 raise CatalogError("release bundle changed while the candidate was rendered")
             candidate = {
@@ -254,6 +301,7 @@ class CandidateOperations(SearchOperations):
                 "compose_sha256": sha256_file(compose_file),
                 "bundle_sha256": bundle_sha256,
                 "support_images": support_images,
+                "stateful_image_updates": stateful_updates,
                 "created_at": utc_now(),
                 "restore_status": "not_required" if active else "pending",
                 "drain_status": "pending" if active else "not_required",
@@ -270,6 +318,7 @@ class CandidateOperations(SearchOperations):
                 "manifest_sha256": manifest_sha256,
                 "image": image,
                 "support_images": support_images,
+                "stateful_image_updates": stateful_updates,
                 "restore_required": candidate["restore_status"] == "pending",
             }
 
@@ -328,17 +377,25 @@ class CandidateOperations(SearchOperations):
             return True
         return False
 
-    def code_profile_changes(self, active: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
+    def code_profile_changes(
+        self, active: dict[str, Any], candidate: dict[str, Any], *, allow_stateful_pins: bool = False
+    ) -> list[str]:
         def changed_paths(cwd: Path, previous: str, proposed: str) -> list[str]:
             result = self.runner.run(["git", "diff", "--no-renames", "--name-only", "-z", previous, proposed], cwd=cwd)
             return result.stdout.split("\0")[:-1]
 
-        def staging_without_nginx_pin(revision: str) -> str:
-            source = self.runner.run(["git", "show", f"{revision}:staging.yml"], cwd=self.root).stdout
-            return re.sub(r"(?m)^    image: nginx:[^\n]+$", "    image: nginx", source)
+        def without_image_pins(revision: str, path: str, repositories: str) -> str:
+            source = self.runner.run(["git", "show", f"{revision}:{path}"], cwd=self.root).stdout
+            return re.sub(rf"(?m)^(    image: (?:{repositories})):[^\n]+$", r"\1", source)
 
         previous, proposed = active["bundle_revision"], candidate["bundle_revision"]
-        safe_catalog_files = {"pyproject.toml", "uv.lock", "deploy/images/django.Dockerfile", "README.md"}
+        safe_catalog_files = {
+            "pyproject.toml",
+            "uv.lock",
+            "deploy/images/django.Dockerfile",
+            "deploy/nginx/catalog-haproxy.conf",
+            "README.md",
+        }
         safe_citation_files = {"pyproject.toml", "uv.lock", "Dockerfile", "README.md", "CHANGELOG.md"}
         unsafe = []
         for path in changed_paths(self.root, previous, proposed):
@@ -352,8 +409,9 @@ class CandidateOperations(SearchOperations):
                     if path not in safe_citation_files
                     and not path.startswith(("docs/", ".github/", "citation/static/", "citation/templates/"))
                 )
-            elif path == "staging.yml":
-                if staging_without_nginx_pin(previous) != staging_without_nginx_pin(proposed):
+            elif path == "staging.yml" or (allow_stateful_pins and path == "base.yml"):
+                repositories = "nginx" if path == "staging.yml" else "postgres|redis"
+                if without_image_pins(previous, path, repositories) != without_image_pins(proposed, path, repositories):
                     unsafe.append(path)
             elif path not in safe_catalog_files and not path.startswith(
                 ("docs/", ".github/", "catalog/static/", "catalog/core/templates/")
@@ -378,6 +436,8 @@ class CandidateOperations(SearchOperations):
                 raise CatalogError("candidate requires recovery; inspect make status and the runbook")
             self.verify_release_artifact(active, "active")
             compose_file = Path(candidate["compose_file"])
+            if candidate.get("stateful_image_updates"):
+                raise CatalogError("stateful image updates require PROFILE=full and a deployment backup")
             unsafe = self.code_profile_changes(active, candidate)
             if unsafe:
                 raise CatalogError(
@@ -397,16 +457,16 @@ class CandidateOperations(SearchOperations):
             aliases = self.alias_targets(compose_file)
             if not aliases or aliases != active.get("search_aliases"):
                 raise CatalogError("active search aliases differ from the recorded release; inspect make status")
-            self.manage(
-                compose_file,
-                "shell",
-                "-c",
-                "from django.core.cache import cache; "
-                "from catalog.core.visualization.data_access import VisualizationCache; "
-                "cache.get_many(VisualizationCache.CREATE_RELATED_DF)",
-            )
+            cache_check = self.manage(compose_file, "populate_visualization_cache", "--check", capture=True)
+            cache_status = (cache_check.stdout or "").strip()
+            if cache_status not in {"compatible", "incompatible"}:
+                raise CatalogError("candidate did not report visualization cache compatibility")
             self.drain()
-            ready = {"backup": backup["archive"], "search_aliases": aliases}
+            ready = {
+                "backup": backup["archive"],
+                "search_aliases": aliases,
+                "visualization_cache": "refresh" if cache_status == "incompatible" else "reused",
+            }
             self.update_candidate(self.candidate_state(), code_preflight=ready)
             return {"phase": "code-ready", "ok": True, **ready}
 
@@ -450,7 +510,6 @@ class CandidateOperations(SearchOperations):
             elif candidate.get("restore_status") != "succeeded":
                 raise CatalogError("fresh-host migration requires a successful restore receipt")
             compose_file = Path(candidate["compose_file"])
-            self.compose(compose_file, "up", "-d", "--wait", *DEPENDENCY_SERVICES, capture=False)
             if active:
                 backup = self.select_migration_backup(candidate, active)
             candidate = self.update_candidate(
@@ -462,6 +521,7 @@ class CandidateOperations(SearchOperations):
                 migration_backup=backup,
             )
             try:
+                self.compose(compose_file, "up", "-d", "--wait", *DEPENDENCY_SERVICES, capture=False)
                 self.manage(compose_file, "makemigrations", "--check", "--dry-run")
                 plan = (self.manage(compose_file, "migrate", "--plan", capture=True).stdout or "").splitlines()
                 for line in plan:
@@ -485,7 +545,8 @@ class CandidateOperations(SearchOperations):
                         f"migration failed after changes were applied; the database may be partly migrated: {error}"
                     ) from error
                 raise CatalogError(
-                    f"migration checks failed before any change was applied; make start restores the previous release: {error}"
+                    f"dependency startup or migration checks failed before schema migrations were applied; "
+                    f"try make start to restart the previous release: {error}"
                 ) from error
             self.update_candidate(candidate, migration_status="succeeded", migration_completed_at=utc_now())
             log("Migrations applied; the application stays stopped until activate")
