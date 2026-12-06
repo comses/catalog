@@ -1,9 +1,11 @@
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,6 +69,7 @@ class DeployTest(unittest.TestCase):
         )
         self.run = stack.enter_context(mock.patch.object(deploy.subprocess, "run", side_effect=self.command))
         self.http = stack.enter_context(mock.patch.object(deploy, "urlopen", side_effect=self.urlopen))
+        self.which = stack.enter_context(mock.patch.object(deploy.shutil, "which", return_value="oras"))
         stack.enter_context(mock.patch.object(Path, "home", return_value=root))
         stack.enter_context(mock.patch.object(deploy, "CANONICAL_CHECKOUT", root))
         stack.enter_context(
@@ -163,6 +166,39 @@ class DeployTest(unittest.TestCase):
         )
         self.http.assert_not_called()
         self.assertIsNone(self.installed_floor)
+
+    def test_bootstraps_oras_and_reuses_it_without_path(self):
+        self.which.return_value = None
+        binary = b"fixture executable"
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            member = tarfile.TarInfo("oras")
+            member.size = len(binary)
+            archive.addfile(member, io.BytesIO(binary))
+        digest = hashlib.sha256(payload.getvalue()).hexdigest()
+        self.http.side_effect = None
+        self.http.return_value = io.BytesIO(payload.getvalue())
+        destination = self.selector.with_name("oras")
+        with (
+            mock.patch.object(deploy.platform, "machine", return_value="x86_64"),
+            mock.patch.dict(deploy.ORAS_LINUX_ASSETS, x86_64=("amd64", digest)),
+        ):
+            self.assertEqual(deploy.oras_executable(), str(destination))
+            self.assertEqual(deploy.oras_executable(), str(destination))
+        self.http.assert_called_once()
+        self.assertEqual(destination.read_bytes(), binary)
+        self.assertTrue(os.access(destination, os.X_OK))
+
+    def test_rejects_an_oras_download_with_the_wrong_checksum(self):
+        self.which.return_value = None
+        self.http.side_effect = None
+        self.http.return_value = io.BytesIO(b"corrupt download")
+        with (
+            mock.patch.object(deploy.platform, "machine", return_value="x86_64"),
+            self.assertRaisesRegex(CatalogError, "failed SHA-256 verification"),
+        ):
+            deploy.oras_executable()
+        self.assertFalse(self.selector.with_name("oras").exists())
 
     def test_bootstraps_missing_floor_and_reinstalls_a_missing_selector(self):
         for floor, selector_exists in ((None, False), (None, True), ("a" * 40, False)):

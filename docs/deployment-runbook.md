@@ -167,7 +167,9 @@ The installed selector fetches main before each checkout and accepts only revisi
 
 ### Deploy on a managed host
 
-Run on the target host from a checkout containing `make deploy` with [ORAS 1.4](https://oras.land/docs/installation) installed. If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
+Run on the target host from a checkout containing `make deploy`. The command looks for ORAS on `PATH` and then in `~/.local/bin`. If both locations lack an executable on Linux amd64 or arm64, it downloads ORAS 1.4.0 from its official release, verifies the archive's SHA-256, and installs the binary in `~/.local/bin` for immediate use. On other platforms, install ORAS on `PATH` first. [ORAS installation guide](https://oras.land/docs/installation)
+
+If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
 
 After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit from the package's `sha-…` tag:
 

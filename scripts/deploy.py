@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
+import io
 import json
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-from catalogctl.common import CatalogError, log, read_json, require_json
+from catalogctl.common import CatalogError, atomic_write, log, read_json, require_json
 from catalogctl.constants import CANONICAL_CHECKOUT, REVISION_RE
 from catalogctl.controller import Controller
 from catalogctl.layout import Layout
@@ -24,6 +29,43 @@ IMAGE_REPOSITORY = f"ghcr.io/{REPOSITORY}"
 FINAL_TAG_RE = re.compile(r"v[0-9]{4}\.[0-9]{2}(\.[0-9]{1,2})?")
 ARCHIVE_FLOOR_REF = "refs/catalog/archive-floor"
 ORIGIN_MAIN_REF = "refs/remotes/origin/main"
+ORAS_VERSION = "1.4.0"
+# SHA-256 digests for the official Linux release archives.
+ORAS_LINUX_ASSETS = {
+    "x86_64": ("amd64", "d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1"),
+    "aarch64": ("arm64", "0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4"),
+}
+
+
+def oras_executable() -> str:
+    existing = shutil.which("oras")
+    if existing:
+        return existing
+    destination = Path.home() / ".local/bin/oras"
+    if destination.is_file() and os.access(destination, os.X_OK):
+        return str(destination)
+
+    asset = ORAS_LINUX_ASSETS.get(platform.machine())
+    if sys.platform != "linux" or asset is None:
+        raise CatalogError("install ORAS on PATH for this platform before running make deploy")
+    architecture, digest = asset
+    url = (
+        f"https://github.com/oras-project/oras/releases/download/v{ORAS_VERSION}/"
+        f"oras_{ORAS_VERSION}_linux_{architecture}.tar.gz"
+    )
+    log(f"Downloading ORAS {ORAS_VERSION} for {architecture}")
+    with urlopen(url, timeout=60) as response:
+        archive = response.read()
+    if hashlib.sha256(archive).hexdigest() != digest:
+        raise CatalogError(f"ORAS {ORAS_VERSION} download failed SHA-256 verification")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as release:
+        member = release.getmember("oras")
+        if not member.isfile():
+            raise CatalogError("ORAS release archive does not contain a regular oras executable")
+        with release.extractfile(member) as executable:
+            atomic_write(destination, executable.read(), mode=0o755)
+    log(f"Installed ORAS at {destination}")
+    return str(destination)
 
 
 def fetch_production_release(tag: str, path: Path) -> str:
@@ -55,11 +97,12 @@ def fetch_production_release(tag: str, path: Path) -> str:
 
 
 def resolve_release(target: str, tag: str, directory: Path) -> tuple[Path, str, str]:
+    oras = oras_executable()
     path = directory / "release-manifest.json"
     if target == "staging":
         revision = tag.removeprefix("sha-")
         subprocess.run(
-            ["oras", "pull", "--output", str(directory), f"{IMAGE_REPOSITORY}:manifest-{tag}"],
+            [oras, "pull", "--output", str(directory), f"{IMAGE_REPOSITORY}:manifest-{tag}"],
             check=True,
         )
     else:
@@ -69,7 +112,7 @@ def resolve_release(target: str, tag: str, directory: Path) -> tuple[Path, str, 
     if manifest["catalog_revision"] != revision or manifest["image"].split("@", 1)[0] != IMAGE_REPOSITORY:
         raise CatalogError("the release manifest does not identify the requested canonical Catalog build")
     tagged_image = subprocess.check_output(
-        ["oras", "resolve", "--full-reference", f"{IMAGE_REPOSITORY}:{tag}"], text=True
+        [oras, "resolve", "--full-reference", f"{IMAGE_REPOSITORY}:{tag}"], text=True
     ).strip()
     if tagged_image != manifest["image"]:
         raise CatalogError(f"the GHCR image tag {tag} does not match the release manifest's image digest")
