@@ -40,6 +40,8 @@ def parser() -> argparse.ArgumentParser:
     migrate.add_argument("--confirmed", action="store_true")
     retry = subparsers.add_parser("candidate-retry")
     retry.add_argument("--confirmed", action="store_true")
+    cleanup = subparsers.add_parser("search-volume-cleanup", allow_abbrev=False)
+    cleanup.add_argument("--apply", action="store_true", help="Remove eligible volumes instead of previewing them.")
     for command in (
         "drain",
         "code-ready",
@@ -87,6 +89,7 @@ def main(arguments: list[str] | None = None) -> int:
         "rollback": controller.rollback_release,
         "recover": controller.recover,
         "status": controller.status,
+        "search-volume-cleanup": lambda: controller.search_volume_cleanup(args.apply),
         "release-report": controller.release_report,
         "start": controller.start,
         "stop": controller.stop,

@@ -11,7 +11,7 @@ CATALOGCTL = PYTHONPATH=scripts python3 -m catalogctl
 .DEFAULT_GOAL := help
 
 .PHONY: help compose-dev config-generate config-validate bootstrap up down dev-logs dev-restore shell clean migrations-check test check test-all lint lint-fix format format-check lock cite-config cite-build cite-up cite-clean cite-test cite-check cite-migrations-check cite-format cite-lock cite-publish ci-check ci-compose-check image-build image-check image-push image-publish release-version deploy-controller-test storage-prepare storage-preflight configure host-check prepare backup backup-status restore drain migrate rebuild activate validate candidate-retry rollback recover status release-report start stop logs search-rebuild search-validate
-.PHONY: deploy code-ready image-smoke
+.PHONY: deploy code-ready image-smoke search-volume-cleanup
 
 help:
 	@printf '%s\n' \
@@ -57,6 +57,7 @@ help:
 		'  make rebuild | make activate | make validate' \
 		'  CONFIRM_CANDIDATE_RETRY=1 make candidate-retry   # after investigation' \
 		'  make status | release-report | rollback | recover' \
+		'  make search-volume-cleanup [CONFIRM_SEARCH_VOLUME_CLEANUP=1]  # previews retired volumes by default' \
 		'  make start | stop | logs'
 
 compose-dev:
@@ -204,6 +205,13 @@ recover:
 
 status:
 	$(CATALOGCTL) status
+
+search-volume-cleanup:
+ifeq ($(CONFIRM_SEARCH_VOLUME_CLEANUP),1)
+	$(CATALOGCTL) search-volume-cleanup --apply
+else
+	$(CATALOGCTL) search-volume-cleanup
+endif
 
 release-report:
 	$(CATALOGCTL) release-report

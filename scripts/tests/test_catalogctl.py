@@ -2818,6 +2818,117 @@ class ControllerTestCase(unittest.TestCase):
             }
         return containers
 
+    def test_search_volume_cleanup_protects_release_and_journal_volumes(self) -> None:
+        self.provision()
+        legacy = "comses-catalog_esdata8"
+
+        def named(char: str) -> str:
+            return f"comses-catalog_esdata-{char * 12}-{char * 12}"
+
+        def state(source: str, char: str) -> dict[str, Any]:
+            return {**self.make_release(source), "host_id": "staging", "search_volume": named(char)}
+
+        active = self.write_active()
+        rollback = self.write_state(self.layout.rollback, **state("rollback", "a"))
+        candidate = self.write_candidate(search_volume=named("b"))
+        journal_releases = {
+            "previous_active": state("previous-active", "c"),
+            "previous_rollback": state("previous-rollback", "d"),
+            "candidate": state("journal-candidate", "e"),
+            "new_active": state("new-active", "f"),
+            "new_rollback": state("new-rollback", "0"),
+        }
+        self.controller.write_journal({"operation": "deploy", "checkpoint": "runtime-ready", **journal_releases})
+        records = [active, rollback, candidate, *journal_releases.values()]
+        volumes = {Path(record["compose_file"]): record.get("search_volume", legacy) for record in records}
+        retired = named("1")
+        unrelated = "comses-catalog_pgdata"
+        listing = "\n".join([*volumes.values(), retired, unrelated, "another-project_esdata8"])
+
+        def compose_configuration(path: Path) -> dict[str, Any]:
+            mount = {"type": "volume", "source": "esdata8", "target": "/usr/share/elasticsearch/data"}
+            return {
+                "services": {"elasticsearch": {"volumes": [mount]}},
+                "volumes": {"esdata8": {"name": volumes[path]}},
+            }
+
+        with (
+            mock.patch.object(self.controller, "compose_configuration", side_effect=compose_configuration),
+            mock.patch.object(self.controller, "command_output", side_effect=[listing, listing, retired]) as docker,
+        ):
+            preview = self.controller.search_volume_cleanup()
+            self.assertTrue(preview["dry_run"])
+            self.assertEqual(
+                preview["protected"],
+                {
+                    legacy: ["active"],
+                    named("a"): ["rollback"],
+                    named("b"): ["candidate"],
+                    **{record["search_volume"]: [f"journal.{source}"] for source, record in journal_releases.items()},
+                },
+            )
+            self.assertEqual(preview["eligible"], [retired])
+            self.assertEqual(preview["removed"], [])
+            inventory = docker.call_args.args[0]
+            self.assertIn("label=com.docker.compose.project=comses-catalog", inventory)
+            self.assertIn("label=com.docker.compose.volume=esdata8", inventory)
+            self.assertIn("dangling=true", inventory)
+            docker.assert_called_once()
+
+            self.controller.write_journal({"operation": "deploy", "checkpoint": "recovered", **journal_releases})
+            result = self.controller.search_volume_cleanup(apply=True)
+            self.assertFalse(result["dry_run"])
+            self.assertEqual(result["removed"], [retired])
+            docker.assert_called_with(["docker", "volume", "rm", retired])
+
+    def test_search_volume_cleanup_refuses_to_remove_anything_when_state_disagrees_with_compose(self) -> None:
+        self.provision()
+        self.write_active(search_volume="comses-catalog_esdata-aaaaaaaaaaaa-bbbbbbbbbbbb")
+        with (
+            mock.patch.object(self.controller, "compose_configuration"),
+            mock.patch.object(self.controller, "configured_search_volume", return_value="comses-catalog_esdata8"),
+            mock.patch.object(self.controller, "command_output") as docker,
+            self.assertRaisesRegex(catalogctl.CatalogError, "active search volume differs"),
+        ):
+            self.controller.search_volume_cleanup(apply=True)
+        docker.assert_not_called()
+
+    def test_search_volume_cleanup_requires_complete_journal_release_state(self) -> None:
+        self.provision()
+        active = self.write_active()
+        self.controller.write_journal(
+            {
+                "operation": "rollback",
+                "checkpoint": "runtime-ready",
+                "previous_active": active,
+                "previous_rollback": active,
+            }
+        )
+        with (
+            mock.patch.object(self.controller, "command_output") as docker,
+            self.assertRaisesRegex(catalogctl.CatalogError, "transaction journal is missing release state"),
+        ):
+            self.controller.search_volume_cleanup(apply=True)
+        docker.assert_not_called()
+
+    def test_search_volume_cleanup_reports_partial_failures(self) -> None:
+        self.provision()
+        self.write_active()
+        first = "comses-catalog_esdata-aaaaaaaaaaaa-aaaaaaaaaaaa"
+        second = "comses-catalog_esdata-bbbbbbbbbbbb-bbbbbbbbbbbb"
+        with (
+            mock.patch.object(self.controller, "protected_search_volumes", return_value={}),
+            mock.patch.object(
+                self.controller,
+                "command_output",
+                side_effect=[f"{first}\n{second}", first, catalogctl.CatalogError("volume in use")],
+            ),
+        ):
+            result = self.controller.search_volume_cleanup(apply=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["removed"], [first])
+        self.assertEqual(result["failed"], {second: "volume in use"})
+
     def test_validate_checks_services_running_artifacts_migrations_and_http(self) -> None:
         self.provision()
         active = self.write_active()

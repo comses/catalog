@@ -709,6 +709,24 @@ Major upgrades and image variant changes require a separate service transition. 
 
 Deploy an isolated nginx image or configuration update with [`PROFILE=code`](#deploy-image-and-dependency-updates-with-profilecode).
 
+### Clean up retired Elasticsearch volumes
+
+On a managed host with an active release, preview cleanup from `/srv/apps/comses-catalog`:
+
+```sh
+make search-volume-cleanup
+```
+
+Review the JSON output. `protected` lists the search volumes referenced by the active release, rollback, prepared candidate, or an unfinished deployment or rollback transaction. `eligible` lists detached local volumes whose names and Compose labels identify them as Catalog-managed Elasticsearch volumes. A volume attached to a running or stopped container stays in place.
+
+To delete the eligible volumes, run:
+
+```sh
+make search-volume-cleanup CONFIRM_SEARCH_VOLUME_CLEANUP=1
+```
+
+The command takes the deployment lock and recomputes eligibility from the current release records and Docker volumes. It reports each removal and returns a nonzero status if any removal fails. Missing or inconsistent release or transaction state stops cleanup before deletion. Inspect `make status` and resolve the state issue before retrying.
+
 ### Image registry, tags, and footer
 
 Hosts accept only image digests, never tags.
