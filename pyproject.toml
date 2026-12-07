@@ -30,7 +30,7 @@ dependencies = [
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   # (Replaces incompatible pin psycopg2-binary==2.8.3: no Python 3.12 wheels.)
   "psycopg2-binary~=2.9.12",
-  "sentry-sdk",
+  "sentry-sdk>=3.0",
   # Elasticsearch 8 client pair used by the catalog search indexes and service.
   "elasticsearch>=8,<9",
   "elasticsearch_dsl>=8,<9",

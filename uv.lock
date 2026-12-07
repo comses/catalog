@@ -132,7 +132,7 @@ requires-dist = [
     { name = "plotly", specifier = ">=5.22.0,<6" },
     { name = "psycopg2-binary", specifier = "~=2.9.12" },
     { name = "requests", specifier = "~=2.34.2" },
-    { name = "sentry-sdk" },
+    { name = "sentry-sdk", specifier = ">=3.0" },
     { name = "sqlparse", specifier = ">=0.5.0" },
 ]
 

@@ -696,22 +696,34 @@ The new bind applies when preparing and activating a subsequent release.
 
 ### Sentry
 
-On each managed host, set `SENTRY_DSN` under `[django]` in
+Use the same Catalog Sentry project for staging and production. On both
+managed hosts, set `SENTRY_DSN` under `[django]` in
 `/srv/apps/comses-catalog/docker/secrets/config.ini` before preparing the next release.
 Use the project's public HTTPS client DSN from `sentry.comses.net`, in the form
 `https://<public-key>@sentry.comses.net/<project-id>`. Catalog uses this value
-in Django, scheduled jobs, and the browser and labels events by deployment
-environment and release. The browser receives the public DSN in page HTML.
+in Django, scheduled jobs, and the browser. Events carry the release and
+the environment label `staging` or `prod`. The browser receives the public DSN
+in page HTML.
+Python error events can include request headers, IP addresses, and logged-in
+user details. The Python SDK scrubs sensitive header values and local variables
+whose names match its denylist.
 An empty setting disables Sentry. When upgrading a host that used
 `RAVEN_PRIVATE_DSN` or `RAVEN_PUBLIC_DSN`, replace both with `SENTRY_DSN`.
 
 The release controller renders the DSN into the candidate's Compose configuration.
 Use the default deployment profile for the first release that includes the
-Sentry network change.
-After staging activation, confirm that browser and server events reach the
-expected Sentry project with environment `staging`. Then configure production
-and check for events labeled `prod` after activation. Clearing the DSN takes
-effect with the next prepared release.
+Sentry network change. Clearing the DSN takes effect with the next prepared
+release.
+
+In the Sentry project, scope every alert rule that pages the on-call team to
+the `prod` environment. Check existing project-wide rules for paging actions.
+Staging events remain visible in Sentry for QA.
+[Sentry alert environment settings](https://docs.sentry.io/api/monitors/update-an-alert-by-id/)
+
+After staging activation, verify a browser event and a server event arrive
+with environment `staging` and that neither sends a page. After production
+activation, confirm events arrive as `prod`. Coordinate a test with the on-call
+team when verifying the production paging rule.
 
 ### Logs
 

@@ -331,5 +331,16 @@ RELEASE_VERSION = get_release_version()
 # DSN is actually configured so local/test environments stay side-effect free.
 if SENTRY_DSN:
     import sentry_sdk
+    from sentry_sdk.integrations.logging import LoggingIntegration
 
-    sentry_sdk.init(dsn=SENTRY_DSN, environment=SENTRY_ENVIRONMENT, release=f"catalog@{RELEASE_VERSION}")
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        environment=SENTRY_ENVIRONMENT,
+        release=f"catalog@{RELEASE_VERSION}",
+        # Keep error events in Sentry and the log stream on the host.
+        integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
+        data_collection={
+            "user_info": True,
+            "stack_frame_variables": {"mode": "denylist"},
+        },
+    )
