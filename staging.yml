@@ -93,7 +93,7 @@ services:
         syslog-address: unixgram:///run/catalog-logging/syslog
         tag: catalog-nginx
         mode: non-blocking
-    image: nginx:1.28.3@sha256:146adea4768b83c607d0bdfa4188464e3da6e0a3ad4475db1d1d8f64f27c29cc
+    image: nginx:1.31.10@sha256:a786635fd3c7b9a57ea089ab1c0713e510f3b548b65fe699ce3d59e4a926b37e
     restart: always
     volumes:
       - ${CATALOG_BUNDLE_DIR:?CATALOG_BUNDLE_DIR must be set}/deploy/nginx/catalog-haproxy.conf:/etc/nginx/nginx.conf:ro
