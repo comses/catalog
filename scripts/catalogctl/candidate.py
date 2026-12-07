@@ -36,9 +36,15 @@ from .constants import (
 from .manifest import load_manifest, release_id
 from .search import SearchOperations
 
+ELASTICSEARCH_IMAGE = "docker.elastic.co/elasticsearch/elasticsearch"
 ROUTINE_SUPPORT_UPDATES = {
     "db": ("postgres", "postgres", r"^postgres \(PostgreSQL\) (\d+)\."),
     "redis": ("redis", "redis-server", r"^Redis server v=(\d+)\."),
+    "elasticsearch": (
+        ELASTICSEARCH_IMAGE,
+        "/usr/share/elasticsearch/bin/elasticsearch",
+        r"(?m)^Version: (\d+)\.",
+    ),
 }
 
 
@@ -51,15 +57,26 @@ class CandidateOperations(SearchOperations):
         if (active_compose.parent / archive_urls).is_file() and not (target_compose.parent / archive_urls).is_file():
             raise CatalogError("release would reopen the pre-archive site; use an archive-compatible release")
 
-    def support_service_images(self, compose_file: Path) -> dict[str, str]:
+    def compose_configuration(self, compose_file: Path) -> dict[str, Any]:
         result = self.compose(compose_file, "config", "--format", "json")
-        services = json.loads(result.stdout)["services"]
+        return json.loads(result.stdout)
+
+    @staticmethod
+    def support_service_images(config: dict[str, Any]) -> dict[str, str]:
+        services = config["services"]
         return {name: spec["image"] for name, spec in services.items() if name not in APPLICATION_SERVICES}
 
+    @staticmethod
+    def configured_search_volume(config: dict[str, Any]) -> str:
+        mounts = config["services"]["elasticsearch"].get("volumes", [])
+        for mount in mounts:
+            if mount["target"] == "/usr/share/elasticsearch/data" and mount["type"] == "volume":
+                return config["volumes"][mount["source"]]["name"]
+        raise CatalogError("Elasticsearch needs a named volume at /usr/share/elasticsearch/data")
+
     def check_support_image_transition(
-        self, active_compose: Path, compose_file: Path, proposed: dict[str, str]
+        self, compose_file: Path, previous: dict[str, str], proposed: dict[str, str]
     ) -> list[str]:
-        previous = self.support_service_images(active_compose)
         if previous.keys() != proposed.keys():
             raise CatalogError("support service list changed; follow the runbook's service image transitions")
         changed = sorted(name for name, image in proposed.items() if image != previous[name])
@@ -73,7 +90,7 @@ class CandidateOperations(SearchOperations):
         majors: dict[str, str] = {}
         for name in stateful:
             repository, _, _ = ROUTINE_SUPPORT_UPDATES[name]
-            tag = rf"{repository}:(\d+)(?:\.\d+){{0,2}}@sha256:[0-9a-f]{{64}}"
+            tag = rf"{re.escape(repository)}:(\d+)(?:\.\d+){{0,2}}@sha256:[0-9a-f]{{64}}"
             old_tag = re.fullmatch(tag, previous[name])
             new_tag = re.fullmatch(tag, proposed[name])
             if not old_tag or not new_tag or old_tag[1] != new_tag[1]:
@@ -101,7 +118,7 @@ class CandidateOperations(SearchOperations):
                         "--version",
                     ]
                 )
-                match = re.match(version_pattern, version)
+                match = re.search(version_pattern, version)
                 if not match or match[1] != majors[name]:
                     raise CatalogError(
                         f"{image} reports unexpected {name} version {version!r}; use a separate service transition"
@@ -231,6 +248,7 @@ class CandidateOperations(SearchOperations):
                     "release_id": candidate_id,
                     "manifest_sha256": manifest_sha256,
                     "stateful_image_updates": existing.get("stateful_image_updates", []),
+                    "search_volume": existing.get("search_volume"),
                 }
             # A finished stage is a host fact the replacement inherits; only an unsettled one locks the candidate.
             if existing and any(
@@ -251,6 +269,25 @@ class CandidateOperations(SearchOperations):
             self.ensure_archive_config()
             compose_file = release_dir / "docker-compose.yml"
             host = self.host()
+            active_compose = self.verify_release_artifact(active, "active") if active else None
+            search_volume = active.get("search_volume") if active else None
+            default_search_volume = f"{host.project_name}_esdata8"
+            previous_support = {}
+            previous_search_volume = None
+            if active_compose:
+                self.require_archive_compatible_release(active_compose, compose_file)
+                active_configuration = self.compose_configuration(active_compose)
+                previous_support = self.support_service_images(active_configuration)
+                if "elasticsearch" in previous_support:
+                    previous_search_volume = self.configured_search_volume(active_configuration)
+                    if previous_search_volume != (active.get("search_volume") or default_search_volume):
+                        raise CatalogError("the active Elasticsearch volume does not match the recorded release")
+                    new_search = next(
+                        (pin for pin in manifest["support_images"] if pin.startswith(f"{ELASTICSEARCH_IMAGE}:")),
+                        None,
+                    )
+                    if new_search and new_search != previous_support["elasticsearch"]:
+                        search_volume = f"{host.project_name}_esdata-{candidate_id}"
             config = configparser.ConfigParser()
             config.read(self.layout.secrets / "config.ini")
             environment = os.environ.copy()
@@ -266,6 +303,7 @@ class CandidateOperations(SearchOperations):
                 CATALOG_HTTP_BIND=host.http_bind,
                 CATALOG_DOMAIN=host.domain,
                 CATALOG_ENV=host.environment,
+                CATALOG_SEARCH_VOLUME=search_volume or "",
             )
             self.runner.run(
                 ["bash", "scripts/compose.sh", host.environment, str(compose_file)],
@@ -273,16 +311,25 @@ class CandidateOperations(SearchOperations):
                 env=environment,
                 capture=False,
             )
-            self.compose(compose_file, "config", "--quiet")
-            support_services = self.support_service_images(compose_file)
+            candidate_configuration = self.compose_configuration(compose_file)
+            support_services = self.support_service_images(candidate_configuration)
             support_images = sorted(set(support_services.values()))
             if support_images != sorted(manifest["support_images"]):
                 raise CatalogError("the rendered support images differ from the release manifest")
-            stateful_updates = []
-            if active:
-                active_compose = self.verify_release_artifact(active, "active")
-                self.require_archive_compatible_release(active_compose, compose_file)
-                stateful_updates = self.check_support_image_transition(active_compose, compose_file, support_services)
+            if "elasticsearch" in support_services:
+                candidate_search_volume = self.configured_search_volume(candidate_configuration)
+                if candidate_search_volume != (search_volume or default_search_volume):
+                    raise CatalogError("the rendered Elasticsearch volume does not match the selected search volume")
+                if previous_search_volume is not None:
+                    image_changed = previous_support["elasticsearch"] != support_services["elasticsearch"]
+                    volume_changed = previous_search_volume != candidate_search_volume
+                    if image_changed != volume_changed:
+                        raise CatalogError("the Elasticsearch pin and search volume must change together")
+            stateful_updates = (
+                self.check_support_image_transition(compose_file, previous_support, support_services)
+                if active_compose
+                else []
+            )
             if sha256_tree(release_dir, excluded={"docker-compose.yml"}) != bundle_sha256:
                 raise CatalogError("release bundle changed while the candidate was rendered")
             candidate = {
@@ -302,6 +349,7 @@ class CandidateOperations(SearchOperations):
                 "bundle_sha256": bundle_sha256,
                 "support_images": support_images,
                 "stateful_image_updates": stateful_updates,
+                "search_volume": search_volume,
                 "created_at": utc_now(),
                 "restore_status": "not_required" if active else "pending",
                 "drain_status": "pending" if active else "not_required",
@@ -319,6 +367,7 @@ class CandidateOperations(SearchOperations):
                 "image": image,
                 "support_images": support_images,
                 "stateful_image_updates": stateful_updates,
+                "search_volume": search_volume,
                 "restore_required": candidate["restore_status"] == "pending",
             }
 

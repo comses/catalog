@@ -21,9 +21,10 @@ class SearchOperations(BackupOperations):
             # Rebuild retains the current targets; these must be the release recovery would restart.
             self.set_alias_targets(compose_file, active["search_aliases"])
 
-    def rebuild_search(self, compose_file: Path) -> dict[str, str]:
+    def rebuild_search(self, compose_file: Path, *, preserve_active_aliases: bool = True) -> dict[str, str]:
         """Rebuilds search and visualization with the release's code while preserving active recovery targets."""
-        self.restore_active_aliases(compose_file)
+        if preserve_active_aliases:
+            self.restore_active_aliases(compose_file)
         # A rollback can use a release that predates the archive reader.
         if (compose_file.parent / "catalog/core/management/commands/configure_archive_reader.py").is_file():
             self.manage(compose_file, "configure_archive_reader")
@@ -100,14 +101,16 @@ class SearchOperations(BackupOperations):
             self.require_writers_drained(candidate, active)
             compose_file = Path(candidate["compose_file"])
             self.compose(compose_file, "up", "-d", "--wait", *DEPENDENCY_SERVICES, capture=False)
+            same_search_volume = not active or active.get("search_volume") == candidate.get("search_volume")
             reuse_search = bool(
                 active
+                and same_search_volume
                 and active.get("search_aliases")
                 and candidate.get("stateful_image_updates")
                 and not candidate.get("migration_applied")
                 and not self.code_profile_changes(active, candidate, allow_stateful_pins=True)
             )
-            if not reuse_search:
+            if same_search_volume and not reuse_search:
                 self.restore_active_aliases(compose_file)
             before = self.alias_targets(compose_file)
             candidate = self.update_candidate(
@@ -125,7 +128,11 @@ class SearchOperations(BackupOperations):
                         reuse_search = False
                 else:
                     reuse_search = False
-                after = before if reuse_search else self.rebuild_search(compose_file)
+                after = (
+                    before
+                    if reuse_search
+                    else self.rebuild_search(compose_file, preserve_active_aliases=same_search_volume)
+                )
             except Exception as error:
                 with contextlib.suppress(Exception):
                     self.set_alias_targets(compose_file, before)

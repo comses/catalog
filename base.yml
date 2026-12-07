@@ -80,6 +80,7 @@ volumes:
     driver: local
   esdata8:
     driver: local
+    name: ${CATALOG_SEARCH_VOLUME:-${COMPOSE_PROJECT_NAME:-catalog}_esdata8}
   static:
     driver: local
 

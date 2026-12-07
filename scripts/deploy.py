@@ -167,6 +167,21 @@ def archive_selector(revision: str) -> Path:
     return selector
 
 
+def require_search_volume_support(revision: str) -> None:
+    source = ["git", "show", f"{revision}:base.yml"]
+    try:
+        config = subprocess.check_output(source, cwd=CANONICAL_CHECKOUT, stderr=subprocess.DEVNULL, text=True)
+    except subprocess.CalledProcessError:
+        subprocess.run(
+            ["git", "fetch", "origin", f"+refs/heads/main:{ORIGIN_MAIN_REF}"],
+            cwd=CANONICAL_CHECKOUT,
+            check=True,
+        )
+        config = subprocess.check_output(source, cwd=CANONICAL_CHECKOUT, text=True)
+    if "${CATALOG_SEARCH_VOLUME:-" not in config:
+        raise CatalogError("release predates managed search volumes; use make rollback for the previous release")
+
+
 def phase(name: str, *arguments: str, lock_fd: int | None = None) -> None:
     environment = os.environ.copy()
     environment.pop("CATALOG_LOCK_FD", None)
@@ -225,6 +240,8 @@ def deploy(target: str, tag: str, destination: Path, *, emergency: bool = False,
         active = require_json(layout.active)
         if layout.journal.exists():
             raise CatalogError("an unfinished transaction journal exists; inspect make status and make recover")
+        if active.get("search_volume"):
+            require_search_volume_support(revision)
         selector = archive_selector(revision)
         subprocess.run([selector, manifest_path], cwd=CANONICAL_CHECKOUT, check=True)
         phase("prepare", f"MANIFEST={manifest_path}", lock_fd=lock_fd)

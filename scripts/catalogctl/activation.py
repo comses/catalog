@@ -179,11 +179,17 @@ class ActivationOperations(CandidateOperations):
         log(f"Candidate logs kept at {path}")
         return path
 
-    def restore_runtime(self, active: dict[str, Any] | None, candidate_compose: Path) -> bool:
+    def restore_runtime(
+        self, active: dict[str, Any] | None, candidate_compose: Path, *, search_volume_changed: bool = False
+    ) -> bool:
         try:
             if active:
+                active_compose = self.verify_release_artifact(active, "active")
+                if search_volume_changed:
+                    self.stop_writers(candidate_compose)
+                    self.compose(active_compose, "up", "-d", "--wait", "elasticsearch", capture=False)
                 self.writers_resumed()
-                self.start_release(self.verify_release_artifact(active, "active"), active.get("search_aliases", {}))
+                self.start_release(active_compose, active.get("search_aliases", {}))
             else:
                 self.compose(candidate_compose, "rm", "-s", "-f", "nginx", *WRITER_SERVICES, capture=False)
             return True
@@ -219,7 +225,11 @@ class ActivationOperations(CandidateOperations):
             except Exception as error:
                 log(f"ERROR: could not clear the candidate's visualization cache before recovery: {error}")
                 return None
-        if not self.restore_runtime(active, candidate_compose):
+        if not self.restore_runtime(
+            active,
+            candidate_compose,
+            search_volume_changed=bool(active and active.get("search_volume") != candidate.get("search_volume")),
+        ):
             return None
         if active:
             self.writers_resumed()
@@ -288,6 +298,7 @@ class ActivationOperations(CandidateOperations):
                     "release_dir": candidate["release_dir"],
                     "bundle_sha256": candidate["bundle_sha256"],
                     "support_images": candidate["support_images"],
+                    "search_volume": candidate.get("search_volume"),
                     "search_aliases": expected_aliases,
                     "deployed_at": utc_now(),
                     "operator": getpass.getuser(),
@@ -329,6 +340,7 @@ class ActivationOperations(CandidateOperations):
             active_compose = self.verify_release_artifact(active, "active")
             compose_file = self.verify_release_artifact(rollback, "rollback")
             self.require_archive_compatible_release(active_compose, compose_file)
+            search_volume_changed = active.get("search_volume") != rollback.get("search_volume")
             floor_check = self.runner.run(
                 ["git", "merge-base", "--is-ancestor", "refs/catalog/archive-floor", rollback["bundle_revision"]],
                 cwd=self.root,
@@ -348,7 +360,7 @@ class ActivationOperations(CandidateOperations):
             try:
                 self.stop_writers(active_compose)
                 self.compose(compose_file, "up", "-d", "--wait", *DEPENDENCY_SERVICES, capture=False)
-                aliases = self.rebuild_search(compose_file)
+                aliases = self.rebuild_search(compose_file, preserve_active_aliases=not search_volume_changed)
                 self.writers_resumed()
                 self.start_release(compose_file, aliases)
                 rolled_back = dict(rollback)
@@ -357,7 +369,8 @@ class ActivationOperations(CandidateOperations):
                 self.commit_transition(journal)
             except Exception as error:
                 self.require_uncommitted(journal, error)
-                outcome = "restored-previous" if self.restore_runtime(active, compose_file) else None
+                restored = self.restore_runtime(active, compose_file, search_volume_changed=search_volume_changed)
+                outcome = "restored-previous" if restored else None
                 if outcome:
                     self.writers_resumed()
                 recovered, error = self.fail_transition(journal, error, active, rollback, outcome)
@@ -390,7 +403,11 @@ class ActivationOperations(CandidateOperations):
             if journal["operation"] == "deploy":
                 outcome = self.settle_failed_activation(active, candidate_data, candidate_compose)
             else:
-                outcome = "restored-previous" if self.restore_runtime(active, candidate_compose) else None
+                search_volume_changed = bool(
+                    active and active.get("search_volume") != candidate_data.get("search_volume")
+                )
+                restored = self.restore_runtime(active, candidate_compose, search_volume_changed=search_volume_changed)
+                outcome = "restored-previous" if restored else None
                 if outcome and active:
                     self.writers_resumed()
             if outcome is None:

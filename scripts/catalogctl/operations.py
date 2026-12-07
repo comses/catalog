@@ -102,14 +102,16 @@ class ReportingOperations(ActivationOperations):
             "http_bind": host.http_bind,
             "active": {
                 key: active.get(key)
-                for key in ("release_id", "image", "bundle_revision", "manifest_sha256", "deployed_at")
+                for key in ("release_id", "image", "bundle_revision", "manifest_sha256", "deployed_at", "search_volume")
             }
             if active
             else None,
-            "rollback": {key: rollback.get(key) for key in ("release_id", "image")} if rollback else None,
+            "rollback": {key: rollback.get(key) for key in ("release_id", "image", "search_volume")}
+            if rollback
+            else None,
             "candidate": {
                 key: candidate.get(key)
-                for key in ("release_id", "image", "bundle_revision", "manifest_sha256", *stages)
+                for key in ("release_id", "image", "bundle_revision", "manifest_sha256", "search_volume", *stages)
             }
             if candidate
             else None,

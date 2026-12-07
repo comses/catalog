@@ -172,12 +172,34 @@ class ControllerTestCase(unittest.TestCase):
         def compose(path: Path, *arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
             output = ""
             if arguments == ("config", "--format", "json"):
-                images = {"nginx" if image.startswith("nginx:") else "db": image for image in support}
+                services_by_repository = {
+                    "nginx": "nginx",
+                    "postgres": "db",
+                    "redis": "redis",
+                    "docker.elastic.co/elasticsearch/elasticsearch": "elasticsearch",
+                }
+                images = {services_by_repository[image.split(":", 1)[0]]: image for image in support}
                 active = self.controller.active_state()
-                if active_support is not None and active and path == Path(active["compose_file"]):
-                    images = active_support
+                volume_name = self.render_environment.get("CATALOG_SEARCH_VOLUME")
+                if active and path == Path(active["compose_file"]):
+                    if active_support is not None:
+                        images = active_support
+                    volume_name = active.get("search_volume")
                 services = {name: {"image": image} for name, image in {**images, "django": IMAGE}.items()}
-                output = json.dumps({"services": services})
+                if "elasticsearch" in services:
+                    services["elasticsearch"]["volumes"] = [
+                        {
+                            "source": "esdata8",
+                            "target": "/usr/share/elasticsearch/data",
+                            "type": "volume",
+                        }
+                    ]
+                output = json.dumps(
+                    {
+                        "services": services,
+                        "volumes": {"esdata8": {"name": volume_name or "comses-catalog_esdata8"}},
+                    }
+                )
             return subprocess.CompletedProcess(list(arguments), 0, output, "")
 
         with (
@@ -691,20 +713,16 @@ class ControllerTestCase(unittest.TestCase):
                 self.controller.prepare(manifest_path)
 
     def test_nginx_transition_pulls_the_candidate_image(self) -> None:
-        old, new = Path("old-compose.yml"), Path("new-compose.yml")
-
-        def compose(path, *arguments, **kwargs):
-            images = {"db": {"image": "postgres:18"}, "nginx": {"image": f"nginx:{path.stem}"}}
-            return subprocess.CompletedProcess([], 0, json.dumps({"services": images}))
-
-        with mock.patch.object(self.controller, "compose", side_effect=compose) as run:
+        new = Path("new-compose.yml")
+        with mock.patch.object(self.controller, "compose") as run:
             self.controller.check_support_image_transition(
-                old, new, {"db": "postgres:18", "nginx": "nginx:new-compose"}
+                new,
+                {"db": "postgres:18", "nginx": "nginx:old-compose"},
+                {"db": "postgres:18", "nginx": "nginx:new-compose"},
             )
         run.assert_called_with(new, "pull", "nginx", capture=False)
 
     def test_same_major_stateful_image_updates_verify_pinned_binaries(self) -> None:
-        active = Path("old.yml")
         candidate = Path("new.yml")
         previous = {"db": "postgres:18@sha256:" + "1" * 64, "redis": "redis:8.10.1@sha256:" + "2" * 64}
         proposed = {"db": "postgres:18@sha256:" + "3" * 64, "redis": "redis:8.12.1@sha256:" + "4" * 64}
@@ -715,12 +733,11 @@ class ControllerTestCase(unittest.TestCase):
             "Redis server v=8.12.1 sha=00000000:0",
         ]
         with (
-            mock.patch.object(self.controller, "support_service_images", return_value=previous),
             mock.patch.object(self.controller, "compose") as compose,
             mock.patch.object(self.controller, "command_output", side_effect=versions) as version,
         ):
             self.assertEqual(
-                self.controller.check_support_image_transition(active, candidate, proposed), ["db", "redis"]
+                self.controller.check_support_image_transition(candidate, previous, proposed), ["db", "redis"]
             )
         compose.assert_called_once_with(candidate, "pull", "db", "redis", capture=False)
         self.assertEqual(
@@ -737,23 +754,73 @@ class ControllerTestCase(unittest.TestCase):
         previous = {"redis": "redis:8.10.1@sha256:" + "1" * 64}
         proposed = {"redis": "redis:8.12.1@sha256:" + "2" * 64}
         with (
-            mock.patch.object(self.controller, "support_service_images", return_value=previous),
             mock.patch.object(self.controller, "compose"),
             mock.patch.object(
                 self.controller, "command_output", side_effect=["Redis server v=8.10.1", "Redis server v=9.0.1"]
             ),
             self.assertRaisesRegex(catalogctl.CatalogError, "unexpected redis version"),
         ):
-            self.controller.check_support_image_transition(Path("old.yml"), Path("new.yml"), proposed)
+            self.controller.check_support_image_transition(Path("new.yml"), previous, proposed)
 
-    def test_elasticsearch_image_change_still_requires_a_separate_transition(self) -> None:
+    def test_elasticsearch_major_upgrade_still_requires_a_separate_transition(self) -> None:
+        repository = "docker.elastic.co/elasticsearch/elasticsearch"
         with (
-            mock.patch.object(self.controller, "support_service_images", return_value={"elasticsearch": "es:8"}),
             mock.patch.object(self.controller, "compose") as compose,
-            self.assertRaisesRegex(catalogctl.CatalogError, "unsupported service image change"),
+            self.assertRaisesRegex(catalogctl.CatalogError, "requires a separate service transition"),
         ):
-            self.controller.check_support_image_transition(Path("old.yml"), Path("new.yml"), {"elasticsearch": "es:9"})
+            self.controller.check_support_image_transition(
+                Path("new.yml"),
+                {"elasticsearch": f"{repository}:8.19.21@sha256:" + "1" * 64},
+                {"elasticsearch": f"{repository}:9.5.7@sha256:" + "2" * 64},
+            )
         compose.assert_not_called()
+
+    def test_prepare_elasticsearch_update_selects_and_persists_a_separate_volume(self) -> None:
+        self.provision()
+        repository = "docker.elastic.co/elasticsearch/elasticsearch"
+        old = f"{repository}:8.19.21@sha256:" + "1" * 64
+        new = f"{repository}:8.19.26@sha256:" + "2" * 64
+        self.write_active(support_images=[old])
+        manifest, _ = self.write_manifest(support_images=[new])
+        with (
+            self.prepare_environment(rendered_support=[new], active_support={"elasticsearch": old}),
+            mock.patch.object(
+                self.controller,
+                "command_output",
+                side_effect=["Version: 8.19.21, Build: x", "Version: 8.19.26, Build: y"],
+            ),
+        ):
+            result = self.controller.prepare(manifest)
+        volume = f"comses-catalog_esdata-{RELEASE_ID}"
+        self.assertEqual(result["stateful_image_updates"], ["elasticsearch"])
+        self.assertEqual(result["search_volume"], volume)
+        self.assertEqual(self.render_environment["CATALOG_SEARCH_VOLUME"], volume)
+        self.assertEqual(self.controller.candidate_state()["search_volume"], volume)
+
+    def test_prepare_preserves_the_search_volume_when_the_image_is_unchanged(self) -> None:
+        self.provision()
+        image = "docker.elastic.co/elasticsearch/elasticsearch:8.19.26@sha256:" + "2" * 64
+        volume = "comses-catalog_esdata-previous"
+        self.write_active(support_images=[image], search_volume=volume)
+        manifest, _ = self.write_manifest(support_images=[image])
+        with self.prepare_environment(rendered_support=[image]):
+            result = self.controller.prepare(manifest)
+        self.assertEqual(result["stateful_image_updates"], [])
+        self.assertEqual(result["search_volume"], volume)
+        self.assertEqual(self.render_environment["CATALOG_SEARCH_VOLUME"], volume)
+
+    def test_prepare_refuses_an_active_search_volume_that_disagrees_with_release_state(self) -> None:
+        self.provision()
+        image = "docker.elastic.co/elasticsearch/elasticsearch:8.19.26@sha256:" + "2" * 64
+        self.write_active(support_images=[image], search_volume="recorded-volume")
+        manifest, _ = self.write_manifest(support_images=[image])
+        with (
+            self.prepare_environment(rendered_support=[image]),
+            mock.patch.object(self.controller, "configured_search_volume", return_value="unexpected-volume"),
+            self.assertRaisesRegex(catalogctl.CatalogError, "active Elasticsearch volume does not match"),
+        ):
+            self.controller.prepare(manifest)
+        self.assertFalse(self.layout.candidate.exists())
 
     def test_code_profile_allows_nginx_and_dependency_pins_but_rejects_data_changes(self) -> None:
         active = {"bundle_revision": "old", "citation_revision": "old-citation"}
@@ -1555,6 +1622,28 @@ class ControllerTestCase(unittest.TestCase):
         rebuild.assert_not_called()
         manage.assert_called_once_with(mock.ANY, "validate_search_indexes")
 
+    def test_elasticsearch_update_rebuilds_without_restoring_aliases_from_the_previous_volume(self) -> None:
+        self.provision()
+        self.write_active(search_aliases={"publication": "publication-old"})
+        candidate = self.write_candidate(
+            migration_status="succeeded",
+            drain_status="drained",
+            stateful_image_updates=["elasticsearch"],
+            search_volume="candidate-search",
+        )
+        aliases = {"publication": "publication-new"}
+        with (
+            mock.patch.object(self.controller, "compose"),
+            mock.patch.object(self.controller, "restore_active_aliases") as restore,
+            mock.patch.object(self.controller, "alias_targets", return_value={}),
+            mock.patch.object(self.controller, "rebuild_search", return_value=aliases) as rebuild,
+        ):
+            result = self.controller.rebuild()
+        restore.assert_not_called()
+        rebuild.assert_called_once_with(Path(candidate["compose_file"]), preserve_active_aliases=False)
+        self.assertEqual(result["aliases"], aliases)
+        self.assertFalse(result["search_reused"])
+
     def test_archive_rebuild_provisions_web_role_before_indexing(self) -> None:
         release = Path(self.temporary.name) / "archive-release"
         command = release / "catalog/core/management/commands/configure_archive_reader.py"
@@ -1743,7 +1832,31 @@ class ControllerTestCase(unittest.TestCase):
             [
                 mock.call.compose(Path(active["compose_file"]), "up", "-d", "--wait", "redis", capture=False),
                 mock.call.manage(compose_file, "populate_visualization_cache", "--invalidate"),
-                mock.call.restore(active, compose_file),
+                mock.call.restore(active, compose_file, search_volume_changed=False),
+            ],
+        )
+
+    def test_runtime_recovery_starts_its_previous_search_volume_before_restoring_aliases(self) -> None:
+        self.provision()
+        aliases = {"publication": "publication-old"}
+        active = self.write_active(search_aliases=aliases)
+        active_compose = Path(active["compose_file"])
+        candidate_compose = Path("/candidate/compose.yml")
+        with (
+            mock.patch.object(self.controller, "stop_writers") as stop,
+            mock.patch.object(self.controller, "compose") as compose,
+            mock.patch.object(self.controller, "start_release") as start,
+        ):
+            commands = mock.Mock()
+            commands.attach_mock(compose, "compose")
+            commands.attach_mock(start, "start")
+            self.assertTrue(self.controller.restore_runtime(active, candidate_compose, search_volume_changed=True))
+        stop.assert_called_once_with(candidate_compose)
+        self.assertEqual(
+            commands.mock_calls,
+            [
+                mock.call.compose(active_compose, "up", "-d", "--wait", "elasticsearch", capture=False),
+                mock.call.start(active_compose, aliases),
             ],
         )
 

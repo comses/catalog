@@ -48,6 +48,7 @@ validate_compose() {
     export CATALOG_BACKUP_DIR=/srv/backups/comses_model_catalog
     export CATALOG_BUNDLE_DIR="${PWD}"
     export CATALOG_HTTP_BIND=127.0.0.1:80
+    export CATALOG_SEARCH_VOLUME=
     local environment domain rendered
     for environment in staging prod; do
         domain=catalog.comses.net
@@ -66,6 +67,7 @@ import sys
 with open(sys.argv[1]) as config:
     project = json.load(config)
 services = project["services"]
+assert project["volumes"]["esdata8"]["name"] == f'{project["name"]}_esdata8'
 assert project["networks"]["archive_backend"]["internal"]
 assert all(set(spec["networks"]) == {"archive_backend"} for name, spec in services.items() if name != "nginx")
 assert set(services["nginx"]["networks"]) == {"archive_edge"}
@@ -103,6 +105,7 @@ PYTHON
 smoke_test_image() (
     # Set the project before rendering so Compose also scopes the generated volume and network names.
     export COMPOSE_PROJECT_NAME="catalog-smoke-${BASHPID}"
+    export CATALOG_SEARCH_VOLUME="${COMPOSE_PROJECT_NAME}_esdata-rehearsal"
     export CATALOG_CONFIG_DIR="${temporary}/config"
     export CATALOG_BACKUP_DIR="${temporary}/backups"
     export CATALOG_BUNDLE_DIR="${PWD}"

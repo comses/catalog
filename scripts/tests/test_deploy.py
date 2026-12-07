@@ -65,6 +65,7 @@ class DeployTest(unittest.TestCase):
         self.active = False
         self.fail_phase = None
         self.replace_during_backup = False
+        self.target_compose = "services: {}\n"
         self.lookup = stack.enter_context(
             mock.patch.object(deploy.subprocess, "check_output", side_effect=self.check_output)
         )
@@ -98,6 +99,8 @@ class DeployTest(unittest.TestCase):
                 return f"{'f' * 40}\t{ref}\n{self.remote_revision}\t{peeled_ref}\n"
             return f"{self.remote_revision}\t{ref}\n"
         if args[:2] == ["git", "show"]:
+            if args[2] == f"{REVISION}:base.yml":
+                return self.target_compose
             self.assertEqual(args[2], "refs/remotes/origin/main:scripts/checkout-archive-release.sh")
             return b"#!/usr/bin/env bash\n"
         if args[:3] == ["git", "rev-parse", "--verify"]:
@@ -170,6 +173,15 @@ class DeployTest(unittest.TestCase):
         )
         self.http.assert_not_called()
         self.assertIsNone(self.installed_floor)
+
+    def test_release_without_search_volume_support_is_rejected_before_checkout(self):
+        active = json.loads(self.layout.active.read_text())
+        active["search_volume"] = "comses-catalog_esdata-candidate"
+        self.layout.active.write_text(json.dumps(active))
+        with self.assertRaisesRegex(deploy.CatalogError, "predates managed search volumes"):
+            self.deploy()
+        self.assertEqual(self.phases, [])
+        self.assertNotIn(self.selector, [call.args[0][0] for call in self.run.call_args_list])
 
     def test_code_profile_runs_preflight_and_activation_instead_of_backup_and_rebuild(self):
         self.deploy(profile="code")

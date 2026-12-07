@@ -701,7 +701,11 @@ Routine releases may update digest-pinned PostgreSQL and Redis images within the
 
 Deploy to staging first and run the staging QA above. Check the `migrate` result for the pre-deploy backup and the `validate` output for a healthy `db` and `redis` running their expected pins. Compare database and search counts with the previous release report and check that the visualization page loads after the cache refresh. Publish the GitHub Release only after those checks pass for the exact staging commit.
 
-PostgreSQL and Redis major upgrades, image variant changes, and Elasticsearch image changes require a separate service transition. Plan the transition before merging the pin into `main`.
+Same-major Elasticsearch image updates also use `PROFILE=full`. After the PostgreSQL backup is verified and writers are drained, the controller starts the new Elasticsearch image on a separate volume, rebuilds indexes from PostgreSQL, and validates the results before activation. The old Elasticsearch image and volume remain available for recovery and `make rollback`. Later releases with the same Elasticsearch pin keep using the selected volume. `make status` shows the active, candidate, and rollback search volumes. A `null` value for a recorded release indicates the original project volume. Compose may report that it left a volume untouched when it switches volumes. Keep the volumes referenced by those releases and any unfinished transaction.
+
+On staging, verify the new Elasticsearch digest in `make validate`, check search counts and a public search, and confirm `make status` lists a different search volume for the old release. Allow time for the full reindex. Use `make rollback` to return to the previous release on its saved volume. Once the active release uses a managed search volume, `make deploy` rejects builds from before volume selection was introduced.
+
+Major upgrades and image variant changes require a separate service transition. Plan the transition before merging the pin into `main`.
 
 Deploy an isolated nginx image or configuration update with [`PROFILE=code`](#deploy-image-and-dependency-updates-with-profilecode).
 
