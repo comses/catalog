@@ -57,7 +57,7 @@ help:
 		'  make rebuild | make activate | make validate' \
 		'  CONFIRM_CANDIDATE_RETRY=1 make candidate-retry   # after investigation' \
 		'  make status | release-report | rollback | recover' \
-		'  make cleanup [TARGET=all|search-volumes|migration-backups] [CONFIRM=1]  # explicit TARGET required to delete' \
+		'  make cleanup [TARGET=all|search-volumes|migration-backups|docker-images] [CONFIRM=1]' \
 		'  make search-volume-cleanup [CONFIRM_SEARCH_VOLUME_CLEANUP=1]  # previews retired volumes by default' \
 		'  make migration-backup-cleanup [CONFIRM_MIGRATION_BACKUP_CLEANUP=1]  # previews orphaned backups by default' \
 		'  make start | stop | logs'

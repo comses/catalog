@@ -2911,25 +2911,31 @@ class ControllerTestCase(unittest.TestCase):
             }
         return containers
 
-    def test_cleanup_previews_both_targets_by_default_and_can_select_one(self) -> None:
+    def test_cleanup_previews_all_targets_by_default_and_can_select_one(self) -> None:
         self.provision()
         preview = {"ok": True, "dry_run": True, "eligible": []}
         with (
             mock.patch.object(self.controller, "search_volume_cleanup", return_value=preview) as search,
             mock.patch.object(self.controller, "migration_backup_cleanup", return_value=preview) as backups,
+            mock.patch.object(self.controller, "docker_image_cleanup", return_value=preview) as images,
         ):
             result = self.controller.cleanup()
             self.assertTrue(result["dry_run"])
-            self.assertEqual(result["targets"], {"search-volumes": preview, "migration-backups": preview})
+            self.assertEqual(
+                result["targets"], {"search-volumes": preview, "migration-backups": preview, "docker-images": preview}
+            )
             search.assert_called_once_with(apply=False)
             backups.assert_called_once_with(apply=False)
+            images.assert_called_once_with(apply=False)
 
             search.reset_mock()
             backups.reset_mock()
+            images.reset_mock()
             result = self.controller.cleanup("migration-backups", confirmed=True)
             self.assertFalse(result["dry_run"])
             self.assertEqual(list(result["targets"]), ["migration-backups"])
             search.assert_not_called()
+            images.assert_not_called()
             backups.assert_called_once_with(apply=True)
 
     def test_cleanup_refuses_confirmation_without_an_explicit_valid_target(self) -> None:
@@ -2954,13 +2960,109 @@ class ControllerTestCase(unittest.TestCase):
             mock.patch.object(
                 self.controller, "migration_backup_cleanup", side_effect=catalogctl.CatalogError("state unavailable")
             ) as backups,
+            mock.patch.object(self.controller, "docker_image_cleanup", return_value={"ok": True}) as images,
         ):
             result = self.controller.cleanup("all", confirmed=True)
         volumes.assert_called_once_with(apply=True)
         backups.assert_called_once_with(apply=True)
+        images.assert_called_once_with(apply=True)
         self.assertFalse(result["ok"])
         self.assertEqual(result["targets"]["search-volumes"]["removed"], ["retired-volume"])
         self.assertEqual(result["targets"]["migration-backups"], {"ok": False, "error": "state unavailable"})
+
+    def test_docker_image_cleanup_protects_release_images_containers_and_shared_aliases(self) -> None:
+        self.provision()
+        repository = "ghcr.io/comses/catalog"
+
+        def release(char: str) -> dict[str, str]:
+            return {"image": f"{repository}@sha256:{char * 64}", "bundle_revision": char * 40, "host_id": "staging"}
+
+        self.write_active(**release("a"))
+        self.write_state(self.layout.rollback, **release("b"))
+        self.write_candidate(**release("c"))
+        self.controller.write_journal(
+            {
+                "operation": "deploy",
+                "checkpoint": "candidate-started",
+                "previous_active": release("d"),
+                "previous_rollback": None,
+                "candidate": release("e"),
+            }
+        )
+
+        def image(char: str, revision: str, *, tags: tuple[str, ...] = ()) -> dict[str, Any]:
+            return {
+                "Id": "sha256:" + char * 64,
+                "RepoDigests": [release(char)["image"]],
+                "RepoTags": list(tags),
+                "Config": {
+                    "Labels": {
+                        "org.opencontainers.image.source": "https://github.com/comses/catalog",
+                        "org.opencontainers.image.revision": revision * 40,
+                    }
+                },
+            }
+
+        active = image("a", "9")
+        rollback = image("0", "b")
+        candidate = image("c", "c")
+        previous = image("d", "d")
+        journal_candidate = image("e", "e")
+        attached = image("f", "f")
+        shared = image("1", "1", tags=("other/catalog:latest",))
+        multi_tag = image("2", "2", tags=(f"{repository}:v2026.12", f"{repository}:sha-{'2' * 40}"))
+        retired = image("3", "3")
+        by_reference = image("4", "4")
+        inventory = [
+            active,
+            rollback,
+            candidate,
+            previous,
+            journal_candidate,
+            attached,
+            shared,
+            multi_tag,
+            retired,
+            by_reference,
+        ]
+        ids = [record["Id"] for record in inventory]
+        containers = f"{attached['Id']} unrelated-image\nsha256:{'5' * 64} {by_reference['RepoDigests'][0]}"
+        commands = ["stopped-container\nother-container", containers, "\n".join(ids), json.dumps(inventory)]
+        with mock.patch.object(self.controller, "command_output", side_effect=commands) as docker:
+            preview = self.controller.cleanup("docker-images")["targets"]["docker-images"]
+            self.assertEqual(preview["removed"], [])
+            self.assertEqual(preview["eligible"], {retired["Id"]: retired["RepoDigests"]})
+            self.assertEqual(
+                preview["protected"],
+                {
+                    active["Id"]: ["active"],
+                    rollback["Id"]: ["rollback"],
+                    candidate["Id"]: ["candidate"],
+                    previous["Id"]: ["journal.previous_active"],
+                    journal_candidate["Id"]: ["journal.candidate"],
+                    attached["Id"]: ["container"],
+                    by_reference["Id"]: ["container"],
+                },
+            )
+            self.assertEqual(set(preview["skipped"]), {shared["Id"], multi_tag["Id"]})
+            self.assertEqual(docker.call_args_list[0], mock.call(["docker", "container", "ls", "--all", "--quiet"]))
+            self.assertEqual(docker.call_count, 4)
+
+        with mock.patch.object(self.controller, "command_output", side_effect=[*commands, "deleted"]) as docker:
+            applied = self.controller.cleanup("docker-images", confirmed=True)["targets"]["docker-images"]
+        self.assertEqual(applied["removed"], [retired["Id"]])
+        docker.assert_called_with(["docker", "image", "rm", "--no-prune", retired["Id"]])
+
+    def test_docker_image_cleanup_refuses_to_inventory_with_symlinked_release_state(self) -> None:
+        self.provision()
+        self.write_active()
+        self.layout.rollback.symlink_to(self.layout.state / "missing-rollback.json")
+        with (
+            mock.patch.object(self.controller, "command_output") as docker,
+            self.assertRaisesRegex(catalogctl.CatalogError, "symlinked rollback state"),
+        ):
+            self.controller.docker_image_cleanup(apply=True)
+        docker.assert_not_called()
 
     def test_search_volume_cleanup_protects_release_and_journal_volumes(self) -> None:
         self.provision()

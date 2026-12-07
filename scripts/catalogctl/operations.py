@@ -12,6 +12,14 @@ from typing import Any
 from .activation import ActivationOperations
 from .common import CatalogError, atomic_json, log, read_json, require_json, utc_now
 from .constants import APPLICATION_SERVICES, FINALIZABLE_CHECKPOINTS, REQUIRED_SERVICES, SCHEMA_VERSION
+from .manifest import validate_image, validate_revision
+
+CATALOG_IMAGE_REPOSITORY = "ghcr.io/comses/catalog"
+CATALOG_IMAGE_SOURCE = "https://github.com/comses/catalog"
+CATALOG_IMAGE_REFERENCE = re.compile(
+    rf"{re.escape(CATALOG_IMAGE_REPOSITORY)}"
+    r"(?::sha-[0-9a-f]{40}|:v[0-9]{4}\.[0-9]{2}(?:\.[0-9]{1,2})?|@sha256:[0-9a-f]{64})"
+)
 
 
 class ReportingOperations(ActivationOperations):
@@ -130,13 +138,13 @@ class ReportingOperations(ActivationOperations):
         actions = {
             "search-volumes": self.search_volume_cleanup,
             "migration-backups": self.migration_backup_cleanup,
+            "docker-images": self.docker_image_cleanup,
         }
+        choices = ", ".join((*actions, "all"))
         if target is None and confirmed:
-            raise CatalogError(
-                "CONFIRM=1 requires an explicit TARGET=search-volumes, TARGET=migration-backups, or TARGET=all"
-            )
+            raise CatalogError(f"CONFIRM=1 requires an explicit TARGET ({choices})")
         if target not in (None, "all", *actions):
-            raise CatalogError("cleanup TARGET must be all, search-volumes, or migration-backups")
+            raise CatalogError(f"cleanup TARGET must be one of: {choices}")
         selected = actions.keys() if target in (None, "all") else (target,)
         results: dict[str, Any] = {}
         with self.locked():
@@ -152,13 +160,19 @@ class ReportingOperations(ActivationOperations):
             "targets": results,
         }
 
-    def protected_search_volumes(self, project: str) -> dict[str, list[str]]:
-        releases = {
-            "active": require_json(self.layout.active),
-            "rollback": self.read_rollback(),
-            "candidate": read_json(self.layout.candidate),
+    def cleanup_release_records(self) -> dict[str, dict[str, Any]]:
+        state_files = {
+            "active": self.layout.active,
+            "rollback": self.layout.rollback,
+            "candidate": self.layout.candidate,
+            "journal": self.layout.journal,
         }
-        journal = read_json(self.layout.journal)
+        releases = {}
+        for source, path in state_files.items():
+            if path.is_symlink():
+                raise CatalogError(f"cannot verify cleanup references through symlinked {source} state")
+            releases[source] = read_json(path, required=(source == "active"))
+        journal = releases.pop("journal")
         if journal is not None:
             operation = journal.get("operation")
             checkpoint = journal.get("checkpoint")
@@ -183,13 +197,19 @@ class ReportingOperations(ActivationOperations):
             for field in ("candidate", "previous_active", "previous_rollback", "new_active", "new_rollback"):
                 releases[f"journal.{field}"] = journal.get(field)
 
-        protected: dict[str, list[str]] = {}
+        records = {}
         for source, release in releases.items():
             if release is None:
                 continue
-            if not isinstance(release, dict) or not all(
-                isinstance(release.get(key), str) and release[key] for key in ("compose_file", "release_dir")
-            ):
+            if not isinstance(release, dict):
+                raise CatalogError(f"invalid {source} release state")
+            records[source] = release
+        return records
+
+    def protected_search_volumes(self, project: str) -> dict[str, list[str]]:
+        protected: dict[str, list[str]] = {}
+        for source, release in self.cleanup_release_records().items():
+            if not all(isinstance(release.get(key), str) and release[key] for key in ("compose_file", "release_dir")):
                 raise CatalogError(f"invalid {source} release state; cannot safely identify its search volume")
             compose_file = self.verify_release_artifact(release, source)
             try:
@@ -242,6 +262,94 @@ class ReportingOperations(ActivationOperations):
                 "dry_run": not apply,
                 "host_id": host.host_id,
                 "protected": protected,
+                "eligible": eligible,
+                "removed": removed,
+                "failed": failed,
+            }
+
+    def docker_image_cleanup(self, apply: bool = False) -> dict[str, Any]:
+        with self.locked():
+            host = self.host()
+            releases = {}
+            for source, release in self.cleanup_release_records().items():
+                if release.get("host_id") != host.host_id:
+                    raise CatalogError(f"{source} release belongs to another host")
+                releases[source] = (
+                    validate_image(release.get("image")),
+                    validate_revision(release.get("bundle_revision")),
+                )
+            container_ids = self.command_output(["docker", "container", "ls", "--all", "--quiet"]).split()
+            in_use = set()
+            if container_ids:
+                in_use = set(
+                    self.command_output(
+                        ["docker", "container", "inspect", "--format", "{{.Image}} {{.Config.Image}}", *container_ids]
+                    ).split()
+                )
+            ids = sorted(
+                set(
+                    self.command_output(
+                        [
+                            "docker",
+                            "image",
+                            "ls",
+                            "--no-trunc",
+                            "--quiet",
+                            "--filter",
+                            f"label=org.opencontainers.image.source={CATALOG_IMAGE_SOURCE}",
+                        ]
+                    ).split()
+                )
+            )
+            try:
+                images = json.loads(self.command_output(["docker", "image", "inspect", *ids])) if ids else []
+            except json.JSONDecodeError as error:
+                raise CatalogError("Docker returned invalid image inventory JSON") from error
+            protected: dict[str, list[str]] = {}
+            skipped: dict[str, str] = {}
+            eligible: dict[str, list[str]] = {}
+            for image in images:
+                image_id = image["Id"]
+                if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+                    raise CatalogError("Docker returned an invalid image ID during cleanup inventory")
+                tags = set(image.get("RepoTags") or ()) - {"<none>:<none>"}
+                digests = set(image.get("RepoDigests") or ()) - {"<none>@<none>"}
+                references = tags | digests
+                labels = (image.get("Config") or {}).get("Labels") or {}
+                revision = labels.get("org.opencontainers.image.revision")
+                reasons = [source for source, (pin, commit) in releases.items() if pin in digests or revision == commit]
+                if image_id in in_use or references & in_use:
+                    reasons.append("container")
+                if reasons:
+                    protected[image_id] = reasons
+                elif (
+                    labels.get("org.opencontainers.image.source") != CATALOG_IMAGE_SOURCE
+                    or not references
+                    or any(not CATALOG_IMAGE_REFERENCE.fullmatch(ref) for ref in references)
+                ):
+                    skipped[image_id] = "image has missing or unrecognized Catalog release references"
+                elif len(tags) > 1 or len(digests) > 1:
+                    skipped[image_id] = "image has multiple tags or digests"
+                else:
+                    eligible[image_id] = sorted(references)
+
+            removed = []
+            failed = {}
+            if apply:
+                for image_id in sorted(eligible):
+                    try:
+                        self.command_output(["docker", "image", "rm", "--no-prune", image_id])
+                    except CatalogError as error:
+                        failed[image_id] = str(error)
+                    else:
+                        removed.append(image_id)
+            return {
+                "phase": "docker-image-cleanup",
+                "ok": not failed,
+                "dry_run": not apply,
+                "host_id": host.host_id,
+                "protected": protected,
+                "skipped": skipped,
                 "eligible": eligible,
                 "removed": removed,
                 "failed": failed,

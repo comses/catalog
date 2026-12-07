@@ -729,15 +729,15 @@ Deploy an isolated nginx image or configuration update with [`PROFILE=code`](#de
 
 ### Preview or apply managed-host cleanup
 
-From `/srv/apps/comses-catalog`, run `make cleanup` to preview both retired Elasticsearch volumes and orphaned migration backups. The output contains a result for each target. Use `TARGET=search-volumes` or `TARGET=migration-backups` to preview just one, or `TARGET=all` to explicitly select both.
+From `/srv/apps/comses-catalog`, run `make cleanup` to preview retired Elasticsearch volumes, orphaned migration backups, and unused local Catalog release images. The output contains a result for each target. Select `TARGET=search-volumes`, `TARGET=migration-backups`, or `TARGET=docker-images` to preview one target. Use `TARGET=all` to explicitly select all three.
 
-Deletion requires `CONFIRM=1` and an explicit target. After reviewing both previews, you can apply both together:
+Deletion requires `CONFIRM=1` and an explicit target. After reviewing the previews, you can apply all targets together:
 
 ```sh
 make cleanup TARGET=all CONFIRM=1
 ```
 
-The controller holds the deployment lock throughout and reports each target's result. One target can finish even if the other fails. A nonzero exit status means at least one target failed, so check each result before retrying. Use `make clean` for local development.
+The controller holds the deployment lock throughout and reports each target's result. Other targets can finish if one fails. A nonzero exit status means at least one target failed, so check each result before retrying. Use `make clean` for local development.
 
 ### Clean up retired Elasticsearch volumes
 
@@ -756,6 +756,15 @@ make cleanup TARGET=search-volumes CONFIRM=1
 ```
 
 The command takes the deployment lock and recomputes eligibility from the current release records and Docker volumes. It reports each removal and returns a nonzero status if any removal fails. Missing or inconsistent release or transaction state stops cleanup before deletion. Inspect `make status` and resolve the state issue before retrying.
+
+### Clean up unused local Catalog images
+
+```sh
+make cleanup TARGET=docker-images
+make cleanup TARGET=docker-images CONFIRM=1
+```
+
+Review the preview before applying. This target only considers images with the Catalog source label and recognized `ghcr.io/comses/catalog` release tags or digests. It checks the image ID and reference of every running or stopped container. It also protects images used by the active release, rollback release, candidate, or transaction journal. Images with unrecognized aliases or multiple tags or digests are skipped. Docker removes images by ID without force or parent pruning. Support images, Docker build caches, and GHCR packages stay in place.
 
 ### Image registry, tags, and footer
 

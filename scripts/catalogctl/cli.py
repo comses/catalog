@@ -41,7 +41,7 @@ def parser() -> argparse.ArgumentParser:
     retry = subparsers.add_parser("candidate-retry")
     retry.add_argument("--confirmed", action="store_true")
     cleanup = subparsers.add_parser("cleanup", allow_abbrev=False)
-    cleanup.add_argument("--target", metavar="all|search-volumes|migration-backups")
+    cleanup.add_argument("--target", metavar="all|search-volumes|migration-backups|docker-images")
     cleanup.add_argument("--confirmed", action="store_true", help="Apply cleanup to an explicit target.")
     for command in ("search-volume-cleanup", "migration-backup-cleanup"):
         cleanup = subparsers.add_parser(command, allow_abbrev=False)
