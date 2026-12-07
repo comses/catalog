@@ -17,11 +17,17 @@ from .common import (
     fsync_directory,
     log,
     parse_utc,
+    read_json,
     require_json,
     sha256_file,
 )
 from .database import DatabaseOperations
 from .manifest import release_id
+
+RETAINED_BACKUP_TOKEN = re.compile(r"[0-9a-f]{32}")
+RETAINED_BACKUP_FILES = ("archive.dump", "receipt.json", "archive.dump.sha256")
+RETAINED_BACKUP_TEMP = re.compile(r"\.(?:receipt\.json|archive\.dump\.sha256)\.[a-z0-9_]{8}")
+MIGRATION_BACKUP_CLEANUP_AGE = timedelta(days=7)
 
 
 class BackupOperations(DatabaseOperations):
@@ -139,7 +145,7 @@ class BackupOperations(DatabaseOperations):
 
     def retained_backup_directory(self, reference: dict[str, Any]):
         token = reference.get("directory", "")
-        if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+        if not isinstance(token, str) or not RETAINED_BACKUP_TOKEN.fullmatch(token):
             raise CatalogError("invalid retained backup directory")
         parent = self.layout.backups / ".migration-backups"
         directory = parent / token
@@ -152,7 +158,7 @@ class BackupOperations(DatabaseOperations):
         receipt = reference["receipt"]
         if not self.receipt_matches(receipt, active):
             raise CatalogError("retained migration backup belongs to another release")
-        for name in ("archive.dump", "receipt.json", "archive.dump.sha256"):
+        for name in RETAINED_BACKUP_FILES:
             path = directory / name
             if not path.exists() or not stat.S_ISREG(path.lstat().st_mode):
                 raise CatalogError(f"retained migration backup is missing or unsafe: {path}")
@@ -193,10 +199,108 @@ class BackupOperations(DatabaseOperations):
         directory = self.retained_backup_directory(reference)
         if not directory.exists():
             return
-        for name in ("archive.dump", "receipt.json", "archive.dump.sha256"):
+        for name in RETAINED_BACKUP_FILES:
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
         fsync_directory(directory.parent)
+
+    def protected_migration_backups(self) -> dict[str, list[str]]:
+        protected: dict[str, list[str]] = {}
+
+        def collect(value: Any, source: str) -> None:
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    location = f"{source}.{key}"
+                    if key == "migration_backup" and child is not None:
+                        if not isinstance(child, dict):
+                            raise CatalogError(f"invalid retained backup reference at {location}")
+                        token = self.retained_backup_directory(child).name
+                        protected.setdefault(token, []).append(location)
+                    else:
+                        collect(child, location)
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    collect(child, f"{source}[{index}]")
+
+        for source, path in (("candidate", self.layout.candidate), ("journal", self.layout.journal)):
+            if path.is_symlink():
+                raise CatalogError(f"cannot verify migration backup references through symlinked {source} state")
+            collect(read_json(path), source)
+        return protected
+
+    def migration_backup_cleanup(self, apply: bool = False) -> dict[str, Any]:
+        with self.locked():
+            self.host()
+            root = self.layout.backups / ".migration-backups"
+            protected = self.protected_migration_backups()
+            cutoff = (datetime.now(timezone.utc) - MIGRATION_BACKUP_CLEANUP_AGE).timestamp()
+            result: dict[str, Any] = {
+                "phase": "migration-backup-cleanup",
+                "ok": True,
+                "dry_run": not apply,
+                "minimum_age_days": MIGRATION_BACKUP_CLEANUP_AGE.days,
+                "protected": protected,
+                "recent": [],
+                "skipped": {},
+                "eligible": [],
+                "removed": [],
+                "failed": {},
+            }
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            try:
+                parent_fd = os.open(root, flags)
+            except FileNotFoundError:
+                return result
+            try:
+                for token in sorted(os.listdir(parent_fd)):
+                    if token in protected:
+                        continue
+                    if not RETAINED_BACKUP_TOKEN.fullmatch(token):
+                        result["skipped"][token] = "unrecognized directory name"
+                        continue
+                    try:
+                        metadata = os.stat(token, dir_fd=parent_fd, follow_symlinks=False)
+                        if not stat.S_ISDIR(metadata.st_mode):
+                            result["skipped"][token] = "not a regular directory"
+                            continue
+                        directory_fd = os.open(token, flags, dir_fd=parent_fd)
+                        try:
+                            snapshot = os.fstat(directory_fd)
+                            if snapshot.st_mtime > cutoff:
+                                result["recent"].append(token)
+                                continue
+                            files = os.listdir(directory_fd)
+                            if any(
+                                (name not in RETAINED_BACKUP_FILES and not RETAINED_BACKUP_TEMP.fullmatch(name))
+                                or not stat.S_ISREG(os.stat(name, dir_fd=directory_fd, follow_symlinks=False).st_mode)
+                                for name in files
+                            ):
+                                result["skipped"][token] = "unexpected directory contents"
+                                continue
+                            result["eligible"].append(token)
+                            if apply:
+                                current = os.stat(token, dir_fd=parent_fd, follow_symlinks=False)
+                                if (
+                                    not os.path.samestat(snapshot, current)
+                                    or snapshot.st_mtime_ns != current.st_mtime_ns
+                                ):
+                                    raise CatalogError("retained backup directory changed during cleanup")
+                                for name in files:
+                                    os.unlink(name, dir_fd=directory_fd)
+                                current = os.stat(token, dir_fd=parent_fd, follow_symlinks=False)
+                                if not os.path.samestat(snapshot, current):
+                                    raise CatalogError("retained backup directory was replaced during cleanup")
+                                os.rmdir(token, dir_fd=parent_fd)
+                                result["removed"].append(token)
+                                os.fsync(parent_fd)
+                        finally:
+                            os.close(directory_fd)
+                    except (CatalogError, OSError) as error:
+                        result["failed"][token] = str(error)
+            finally:
+                os.close(parent_fd)
+            result["ok"] = not result["failed"]
+            return result
 
     def select_migration_backup(self, candidate: dict[str, Any], active: dict[str, Any]) -> dict[str, Any]:
         reference = candidate.get("migration_backup")

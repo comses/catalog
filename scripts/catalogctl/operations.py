@@ -126,6 +126,32 @@ class ReportingOperations(ActivationOperations):
                 }
         return result
 
+    def cleanup(self, target: str | None = None, *, confirmed: bool = False) -> dict[str, Any]:
+        actions = {
+            "search-volumes": self.search_volume_cleanup,
+            "migration-backups": self.migration_backup_cleanup,
+        }
+        if target is None and confirmed:
+            raise CatalogError(
+                "CONFIRM=1 requires an explicit TARGET=search-volumes, TARGET=migration-backups, or TARGET=all"
+            )
+        if target not in (None, "all", *actions):
+            raise CatalogError("cleanup TARGET must be all, search-volumes, or migration-backups")
+        selected = actions.keys() if target in (None, "all") else (target,)
+        results: dict[str, Any] = {}
+        with self.locked():
+            for name in selected:
+                try:
+                    results[name] = actions[name](apply=confirmed)
+                except (CatalogError, OSError) as error:
+                    results[name] = {"ok": False, "error": str(error)}
+        return {
+            "phase": "cleanup",
+            "ok": all(result["ok"] for result in results.values()),
+            "dry_run": not confirmed,
+            "targets": results,
+        }
+
     def protected_search_volumes(self, project: str) -> dict[str, list[str]]:
         releases = {
             "active": require_json(self.layout.active),

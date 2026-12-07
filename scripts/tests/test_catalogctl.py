@@ -1513,6 +1513,99 @@ class ControllerTestCase(unittest.TestCase):
         self.assertFalse(directory.exists())
         self.assertTrue((self.layout.backups / receipt["archive"]).exists())
 
+    def test_migration_backup_cleanup_only_removes_old_unreferenced_retained_files(self) -> None:
+        self.provision()
+        original = self.layout.backups / "original.dump"
+        original.write_bytes(b"original dump")
+        marker = self.layout.backup_marker
+        marker.write_text("archive=original.dump\n")
+        now = datetime.now(timezone.utc)
+
+        def retained(char: str, age: timedelta) -> Path:
+            directory = self.controller.retained_backup_directory({"directory": char * 32})
+            directory.mkdir(parents=True)
+            os.link(original, directory / "archive.dump")
+            (directory / ".receipt.json.a1_b2_c3").touch()
+            modified = (now - age).timestamp()
+            os.utime(directory, (modified, modified))
+            return directory
+
+        old = timedelta(days=8)
+        retired = retained("a", old)
+        recent = retained("b", timedelta(days=6))
+        future = retained("c", timedelta(days=-1))
+        candidate = retained("d", old)
+        journal = retained("e", old)
+        unexpected = retained("f", old)
+        (unexpected / "operator-note.txt").touch()
+        linked = retained("0", old)
+        (linked / "receipt.json").symlink_to(original)
+        for directory in (unexpected, linked):
+            modified = (now - old).timestamp()
+            os.utime(directory, (modified, modified))
+        self.write_candidate(migration_backup={"directory": candidate.name})
+        self.controller.write_journal({"candidate": {"migration_backup": {"directory": journal.name}}})
+
+        preview = self.controller.migration_backup_cleanup()
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(preview["eligible"], [retired.name])
+        self.assertEqual(preview["recent"], [recent.name, future.name])
+        self.assertEqual(set(preview["skipped"]), {unexpected.name, linked.name})
+        self.assertEqual(
+            preview["protected"],
+            {candidate.name: ["candidate.migration_backup"], journal.name: ["journal.candidate.migration_backup"]},
+        )
+        self.assertTrue(retired.exists())
+
+        result = self.controller.migration_backup_cleanup(apply=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["removed"], [retired.name])
+        self.assertFalse(retired.exists())
+        self.assertTrue(
+            all(directory.is_dir() for directory in (recent, future, candidate, journal, unexpected, linked))
+        )
+        self.assertEqual(original.read_bytes(), b"original dump")
+        self.assertEqual(marker.read_text(), "archive=original.dump\n")
+        self.assertEqual(self.controller.migration_backup_cleanup(apply=True)["removed"], [])
+
+    def test_migration_backup_cleanup_refuses_invalid_protection_state(self) -> None:
+        self.provision()
+        self.controller.write_journal({"candidate": {"migration_backup": {"directory": "../outside"}}})
+        with self.assertRaisesRegex(catalogctl.CatalogError, "invalid retained backup directory"):
+            self.controller.migration_backup_cleanup(apply=True)
+
+    def test_migration_backup_cleanup_preserves_a_directory_changed_during_inventory(self) -> None:
+        self.provision()
+        directory = self.controller.retained_backup_directory({"directory": "a" * 32})
+        directory.mkdir(parents=True)
+        retained = directory / "archive.dump"
+        retained.touch()
+        old = (datetime.now(timezone.utc) - timedelta(days=8)).timestamp()
+        os.utime(directory, (old, old))
+        listdir = os.listdir
+
+        def touch_during_inventory(fd: int) -> list[str]:
+            files = listdir(fd)
+            if files == ["archive.dump"]:
+                os.utime(directory)
+            return files
+
+        with mock.patch.object(os, "listdir", side_effect=touch_during_inventory):
+            result = self.controller.migration_backup_cleanup(apply=True)
+        self.assertFalse(result["ok"])
+        self.assertIn("changed during cleanup", result["failed"][directory.name])
+        self.assertTrue(retained.is_file())
+
+    def test_migration_backup_cleanup_does_not_follow_a_symlinked_backup_root(self) -> None:
+        self.provision()
+        outside = self.layout.backups / "other"
+        preserved = outside / ("a" * 32)
+        preserved.mkdir(parents=True)
+        (self.layout.backups / ".migration-backups").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(OSError):
+            self.controller.migration_backup_cleanup(apply=True)
+        self.assertTrue(preserved.is_dir())
+
     def test_migration_records_backup_and_start_before_starting_dependencies(self):
         self.provision()
         active = self.write_active()
@@ -2817,6 +2910,57 @@ class ControllerTestCase(unittest.TestCase):
                 "health": "healthy",
             }
         return containers
+
+    def test_cleanup_previews_both_targets_by_default_and_can_select_one(self) -> None:
+        self.provision()
+        preview = {"ok": True, "dry_run": True, "eligible": []}
+        with (
+            mock.patch.object(self.controller, "search_volume_cleanup", return_value=preview) as search,
+            mock.patch.object(self.controller, "migration_backup_cleanup", return_value=preview) as backups,
+        ):
+            result = self.controller.cleanup()
+            self.assertTrue(result["dry_run"])
+            self.assertEqual(result["targets"], {"search-volumes": preview, "migration-backups": preview})
+            search.assert_called_once_with(apply=False)
+            backups.assert_called_once_with(apply=False)
+
+            search.reset_mock()
+            backups.reset_mock()
+            result = self.controller.cleanup("migration-backups", confirmed=True)
+            self.assertFalse(result["dry_run"])
+            self.assertEqual(list(result["targets"]), ["migration-backups"])
+            search.assert_not_called()
+            backups.assert_called_once_with(apply=True)
+
+    def test_cleanup_refuses_confirmation_without_an_explicit_valid_target(self) -> None:
+        with mock.patch.object(self.controller, "locked") as locked:
+            with self.assertRaisesRegex(catalogctl.CatalogError, "requires an explicit TARGET"):
+                self.controller.cleanup(confirmed=True)
+            with self.assertRaisesRegex(catalogctl.CatalogError, "cleanup TARGET must be"):
+                self.controller.cleanup("unknown", confirmed=True)
+        locked.assert_not_called()
+
+    def test_cleanup_can_apply_all_and_reports_each_result_under_one_lock(self) -> None:
+        self.provision()
+
+        def search(*, apply: bool) -> dict[str, Any]:
+            with self.layout.lock.open("a") as handle:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return {"ok": True, "dry_run": not apply, "removed": ["retired-volume"]}
+
+        with (
+            mock.patch.object(self.controller, "search_volume_cleanup", side_effect=search) as volumes,
+            mock.patch.object(
+                self.controller, "migration_backup_cleanup", side_effect=catalogctl.CatalogError("state unavailable")
+            ) as backups,
+        ):
+            result = self.controller.cleanup("all", confirmed=True)
+        volumes.assert_called_once_with(apply=True)
+        backups.assert_called_once_with(apply=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["targets"]["search-volumes"]["removed"], ["retired-volume"])
+        self.assertEqual(result["targets"]["migration-backups"], {"ok": False, "error": "state unavailable"})
 
     def test_search_volume_cleanup_protects_release_and_journal_volumes(self) -> None:
         self.provision()

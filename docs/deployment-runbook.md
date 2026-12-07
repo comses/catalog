@@ -520,8 +520,26 @@ Its `directory` identifies `/srv/backups/comses_model_catalog/.migration-backups
 The retained archive is a hard link protected from ordinary retention deletion, not an independent copy or protection against corruption or volume loss.
 It remains protected until deployment commits, or until the unchanged previous application resumes and the next migration must select a fresh backup.
 Cleanup removes only retained files, never the original backup.
-An interruption before recording a selection can leave an unreferenced directory; retain it for investigation and remove it only after confirming no candidate or journal references it.
+An interruption before recording a selection can leave an unreferenced directory. The cleanup command below keeps recent directories for investigation and protects directories still referenced by saved state.
 The replacement keeps the host's restore, drain, and migration records, so a restored host is not restored again and `make start` stays refused once migrations were applied.
+
+### Clean up orphaned migration backups
+
+From `/srv/apps/comses-catalog` on the managed host, preview cleanup:
+
+```sh
+make cleanup TARGET=migration-backups
+```
+
+The JSON result lists the directories referenced by the candidate or transaction journal under `protected`. It lists directories touched in the last seven days under `recent` and unrecognized paths or contents under `skipped`. Only recognized directories in `.migration-backups` whose modification time is at least seven days old appear in `eligible`.
+
+After reviewing the preview, remove eligible directories with:
+
+```sh
+make cleanup TARGET=migration-backups CONFIRM=1
+```
+
+The command takes the deployment lock and recalculates eligibility. It only unlinks retained files inside eligible directories. It stops if it cannot verify candidate or journal state. The original backup files, receipts, and latest-backup marker remain in the backups root. The command reports any removal failures and exits nonzero.
 
 ### Recovery policy
 
@@ -709,12 +727,24 @@ Major upgrades and image variant changes require a separate service transition. 
 
 Deploy an isolated nginx image or configuration update with [`PROFILE=code`](#deploy-image-and-dependency-updates-with-profilecode).
 
+### Preview or apply managed-host cleanup
+
+From `/srv/apps/comses-catalog`, run `make cleanup` to preview both retired Elasticsearch volumes and orphaned migration backups. The output contains a result for each target. Use `TARGET=search-volumes` or `TARGET=migration-backups` to preview just one, or `TARGET=all` to explicitly select both.
+
+Deletion requires `CONFIRM=1` and an explicit target. After reviewing both previews, you can apply both together:
+
+```sh
+make cleanup TARGET=all CONFIRM=1
+```
+
+The controller holds the deployment lock throughout and reports each target's result. One target can finish even if the other fails. A nonzero exit status means at least one target failed, so check each result before retrying. Use `make clean` for local development.
+
 ### Clean up retired Elasticsearch volumes
 
 On a managed host with an active release, preview cleanup from `/srv/apps/comses-catalog`:
 
 ```sh
-make search-volume-cleanup
+make cleanup TARGET=search-volumes
 ```
 
 Review the JSON output. `protected` lists the search volumes referenced by the active release, rollback, prepared candidate, or an unfinished deployment or rollback transaction. `eligible` lists detached local volumes whose names and Compose labels identify them as Catalog-managed Elasticsearch volumes. A volume attached to a running or stopped container stays in place.
@@ -722,7 +752,7 @@ Review the JSON output. `protected` lists the search volumes referenced by the a
 To delete the eligible volumes, run:
 
 ```sh
-make search-volume-cleanup CONFIRM_SEARCH_VOLUME_CLEANUP=1
+make cleanup TARGET=search-volumes CONFIRM=1
 ```
 
 The command takes the deployment lock and recomputes eligibility from the current release records and Docker volumes. It reports each removal and returns a nonzero status if any removal fails. Missing or inconsistent release or transaction state stops cleanup before deletion. Inspect `make status` and resolve the state issue before retrying.
