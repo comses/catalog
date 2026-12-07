@@ -3,7 +3,7 @@
 name: catalog
 services:
   redis:
-    image: redis:8.10.1@sha256:8a1efc5f479551822b47424ccae982026b633f28818eab0387348120a61e10e2
+    image: redis:8.12.1@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96
     restart: always
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
