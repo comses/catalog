@@ -156,6 +156,14 @@ docker manifest inspect "ghcr.io/comses/catalog:sha-${RELEASE_COMMIT}" >/dev/nul
 oras resolve "ghcr.io/comses/catalog:manifest-sha-${RELEASE_COMMIT}"
 ```
 
+### Recover a failed publication
+
+After CI passes, the build job uploads the tested image to private GHCR. The separate `publish-manifest` job downloads that exact digest and publishes and verifies its release manifest.
+
+If `publish-manifest` fails, open the original CI run and choose **Re-run failed jobs**. The retry uses the image already uploaded by the successful build job. If an existing GitHub Release failed promotion while waiting for the manifest, rerun its **Publish final release** job after the manifest is available.
+
+If the publishing run stopped before uploading the image, rerun it to build the same commit. To start a publishing build for the current head of `main`, go to **Actions → CoMSES Docker CI → Run workflow**, select `main`, and enable **publish**. Leave it off to run checks only.
+
 ### Download the manifest manually
 
 For a manual deployment, configure GHCR read access for Docker and ORAS on the workstation with a workstation credential. Wait for the `CoMSES Docker CI` run of that commit, then download and check its manifest with ORAS:
@@ -195,7 +203,7 @@ Run on the target host from a checkout containing `make deploy` after configurin
 
 If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
 
-After the `main` build succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit SHA from GitHub. The deploy command adds the GHCR tag prefix automatically.
+After `publish-manifest` succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit SHA from GitHub. The deploy command adds the GHCR tag prefix automatically.
 
 ```sh
 make deploy TARGET=staging RELEASE="$RELEASE_COMMIT"

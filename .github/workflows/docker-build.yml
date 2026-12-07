@@ -6,33 +6,46 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested image and manifest when running on main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  packages: write
 
-# Cancel older runs when a newer build starts for the same ref.
+defaults:
+  run:
+    shell: bash
+
+# Serialize publication for each commit and cancel superseded PR checks.
 concurrency:
-  group: docker-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: docker-build-${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish) && github.sha) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test-publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.upload.outputs.image }}
     env:
       CATALOG_SOURCE: ${{ github.server_url }}/${{ github.repository }}
       CATALOG_BUILD_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
     steps:
-      - name: Resolve the image name
-        # image references must be lowercase, GitHub logins need not be
-        run: echo "CATALOG_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}" >> "$GITHUB_ENV"
-
       - name: Checkout Catalog
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
+
+      - name: Resolve the image name
+        run: echo "CATALOG_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}" >> "$GITHUB_ENV"
 
       - name: Checkout pinned Citation revision
         env:
@@ -57,22 +70,45 @@ jobs:
       - name: Run application checks and tests
         run: make check migrations-check cite-check cite-migrations-check test-all
 
+      - name: Log in to GHCR
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Upload the tested image to private GHCR
+        id: upload
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci.sh upload-image
+
+  publish-manifest:
+    needs: build-test-publish
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
       - name: Install ORAS
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
         with:
           version: '1.4.0'
 
       - name: Log in to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "${GHCR_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
-      - name: Publish the image and its release manifest to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publish and verify the release manifest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TESTED_IMAGE: ${{ needs.build-test-publish.outputs.image }}
         run: |
-          make image-publish
+          bash scripts/ci.sh publish-image-manifest "${TESTED_IMAGE}"
           cat release-manifest.json >> "${GITHUB_STEP_SUMMARY}"

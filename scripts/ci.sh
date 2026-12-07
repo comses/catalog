@@ -181,8 +181,9 @@ publish_manifest() {
     fi
 }
 
-publish_image() {
-    local revision image_name package_path owner scope tags published digest image_digest
+upload_image() (
+    set -o errexit
+    local revision image_name package_path owner scope tags published digest attempt
     revision="$(git rev-parse HEAD)"
     image_name="${CATALOG_IMAGE%:*}"
     package_path="${image_name#ghcr.io/}"
@@ -203,20 +204,40 @@ publish_image() {
         exit 1
     fi
     if [ "${published}" -gt 0 ]; then
-        echo "sha-${revision} is already published; reusing its digest"
-        docker pull "${CATALOG_IMAGE}"
+        echo "sha-${revision} is already published; reusing its digest" >&2
+        docker pull "${CATALOG_IMAGE}" >&2
         digest="$(docker image inspect "${CATALOG_IMAGE}" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
             | sed -n "s|^${image_name}@||p" | head -n 1)"
     else
-        make image-push | tee "${temporary}/image-push.log"
+        for attempt in 1 2 3; do
+            if make image-push | tee "${temporary}/image-push.log" >&2; then
+                break
+            fi
+            if [[ "${attempt}" == 3 ]]; then
+                echo "ERROR: failed to upload ${CATALOG_IMAGE} after ${attempt} attempts" >&2
+                return 1
+            fi
+            sleep 5
+        done
         digest="$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "${temporary}/image-push.log" | tail -n 1)"
     fi
-    test -n "${digest}"
-    image_digest="${image_name}@${digest}"
+    if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        echo "ERROR: GHCR did not provide a valid digest for ${CATALOG_IMAGE}" >&2
+        return 1
+    fi
+    printf '%s@%s\n' "${image_name}" "${digest}"
+)
+
+publish_image_manifest() {
+    local image_digest="$1"
+    if [[ "${image_digest}" != *@* || ! "${image_digest##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        echo "ERROR: publishing a manifest requires the tested image by digest" >&2
+        return 1
+    fi
     docker pull "${image_digest}"
     inspect_image "${image_digest}"
     python3 scripts/release_manifest.py write --image "${image_digest}" --output release-manifest.json
-    publish_manifest "${image_name}" "${revision}"
+    publish_manifest "${image_digest%@*}" "$(git rev-parse HEAD)"
 }
 
 temporary="$(mktemp -d)"
@@ -230,6 +251,14 @@ case "${1:-}" in
         inspect_image "${CATALOG_IMAGE}"
         ;;
     image-smoke) smoke_test_image ;;
-    publish) publish_image ;;
-    *) echo "usage: $0 <check|compose-check|image-check|image-smoke|publish>" >&2; exit 1 ;;
+    upload-image)
+        image_digest="$(upload_image)"
+        printf 'image=%s\n' "${image_digest}" >> "${GITHUB_OUTPUT}"
+        ;;
+    publish-image-manifest) publish_image_manifest "${2:-}" ;;
+    publish)
+        image_digest="$(upload_image)"
+        publish_image_manifest "${image_digest}"
+        ;;
+    *) echo "usage: $0 <check|compose-check|image-check|image-smoke|upload-image|publish-image-manifest|publish>" >&2; exit 1 ;;
 esac
