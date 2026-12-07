@@ -309,7 +309,7 @@ make deploy TARGET=prod RELEASE="$FINAL_TAG"
 
 The command downloads the asset from the published final GitHub Release. It checks the manifest revision against the Git tag and the image digest against the GHCR version tag before starting any deployment phase. For a manual release, download the manifest from the verified final GitHub Release, copy it to production and run the phases in Section 4.
 
-Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. No SMTP credentials are required.
+Production runs the same read-only archive as staging. Only nginx joins the edge network. PostgreSQL, Elasticsearch, Redis, Django and the scheduler use the internal backend network. Django and the scheduler gain outbound access when [Sentry is configured](#sentry). No SMTP credentials are required.
 Confirm that its release report shows the approved manifest, the dummy email backend, plausible counts, and a verified `latest_backup`. The default profile's `migrate` result identifies the pre-migration backup. In `PROFILE=code`, the `code-ready` result names the existing backup verified before drain. A scheduled backup can become the latest by the time the report runs. Repeat the browser checks through `https://catalog.comses.net`.
 
 ### Emergency deployment by build SHA
@@ -586,7 +586,7 @@ Catalog's off-host backup integration and infrastructure recovery orchestration 
    Do not copy `docker/deploy/state`, runtime Compose files, or database volumes from the damaged installation.
    Provision fresh target configuration and secrets; retain the originals separately.
 4. Follow Section 7 through `prepare`, choosing the intended identity at `configure` time; identity cannot later change from staging to production.
-   A drill uses `HOST_ID=staging`, `HTTP_BIND=127.0.0.1:80`, no working SMTP credentials and empty Sentry DSNs.
+   A drill uses `HOST_ID=staging`, `HTTP_BIND=127.0.0.1:80`, no working SMTP credentials and an empty Sentry DSN.
    A production replacement uses its own production configuration, with ingress closed and outbound integrations blocked by the infrastructure until activation approval.
    Do not import production credentials into a drill.
 
@@ -676,6 +676,25 @@ Database and search volumes are named volumes under `/srv/docker` and are never 
 
 Nginx publishes on `127.0.0.1:80` by default.
 To change it, rerun `make configure` with the same `HOST_ID` and an explicit `HTTP_BIND=<address>:<port>`; the new bind applies from the next release.
+
+### Sentry
+
+On each managed host, set `SENTRY_DSN` under `[django]` in
+`/srv/apps/comses-catalog/docker/secrets/config.ini` before preparing the next release.
+Use the project's public HTTPS client DSN from `sentry.comses.net`, in the form
+`https://<public-key>@sentry.comses.net/<project-id>`. Catalog uses this value
+in Django, scheduled jobs, and the browser and labels events by deployment
+environment and release. The browser receives the public DSN in page HTML.
+An empty setting disables Sentry. When upgrading a host that used
+`RAVEN_PRIVATE_DSN` or `RAVEN_PUBLIC_DSN`, replace both with `SENTRY_DSN`.
+
+The release controller renders the DSN into the candidate's Compose configuration.
+Use the default deployment profile for the first release that includes the
+Sentry network change.
+After staging activation, confirm that browser and server events reach the
+expected Sentry project with environment `staging`. Then configure production
+and check for events labeled `prod` after activation. Clearing the DSN takes
+effect with the next prepared release.
 
 ### Logs
 

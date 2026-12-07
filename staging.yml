@@ -6,7 +6,7 @@ services:
   elasticsearch:
     networks: [archive_backend]
   django:
-    networks: [archive_backend]
+    networks: [archive_backend, archive_telemetry]
     logging:
       driver: syslog
       options:
@@ -17,7 +17,8 @@ services:
     environment:
       DOMAIN_NAME: ${CATALOG_DOMAIN:?CATALOG_DOMAIN must be set}
       DJANGO_SETTINGS_MODULE: 'catalog.settings.staging'
-      CATALOG_SENTRY_PUBLIC_DSN: ${CATALOG_SENTRY_PUBLIC_DSN:-}
+      CATALOG_SENTRY_DSN: ${CATALOG_SENTRY_DSN:-}
+      CATALOG_SENTRY_ENVIRONMENT: ${CATALOG_ENV:?CATALOG_ENV must be set}
       DB_USER: catalog_archive_reader
       CATALOG_IMAGE: ${CATALOG_IMAGE}
       CATALOG_BUNDLE_REVISION: ${CATALOG_BUNDLE_REVISION:?CATALOG_BUNDLE_REVISION must be set}
@@ -42,7 +43,7 @@ services:
       retries: 12
       start_period: 20s
   scheduler:
-    networks: [archive_backend]
+    networks: [archive_backend, archive_telemetry]
     image: ${CATALOG_IMAGE:?CATALOG_IMAGE must be an immutable digest}
     command: ["/bin/sh", "/code/deploy/docker/scheduler.sh"]
     # cron as PID 1 ignores SIGTERM; an init process lets drain stop it promptly.
@@ -50,6 +51,8 @@ services:
     environment:
       DOMAIN_NAME: ${CATALOG_DOMAIN:?CATALOG_DOMAIN must be set}
       DJANGO_SETTINGS_MODULE: 'catalog.settings.staging'
+      CATALOG_SENTRY_DSN: ${CATALOG_SENTRY_DSN:-}
+      CATALOG_SENTRY_ENVIRONMENT: ${CATALOG_ENV:?CATALOG_ENV must be set}
       LANG: "C.UTF-8"
       DB_USER: catalog
       DB_HOST: db
@@ -124,4 +127,6 @@ secrets:
 networks:
   archive_backend:
     internal: true
+  archive_telemetry:
+    internal: ${CATALOG_SENTRY_NETWORK_INTERNAL:-true}
   archive_edge: {}

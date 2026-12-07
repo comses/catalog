@@ -56,17 +56,7 @@
 {% include "includes/footer.html" %}
 
 {% block js %}
-{% if sentry_public_dsn %}
-<script src="https://browser.sentry-cdn.com/10.71.0/bundle.min.js"
-        integrity="sha384-Z0GeEnLeg0yvo3LU6sdGDESgTZCwpVvZBIgcnddmSR+ovRPe8Esn+19CrZdcxC4Z"
-        crossorigin="anonymous"></script>
-<script>
-    Sentry.init({
-        dsn: '{{ sentry_public_dsn|escapejs }}',
-        release: 'catalog@{{ release_version|escapejs }}'
-    });
-</script>
-{% endif %}
+{% include "includes/sentry.html" %}
 <script src="https://code.jquery.com/jquery-3.2.1.slim.min.js"
         integrity="sha384-KJ3o2DKtIkvYIK3UENzmM7KCkRr/rE9/Qpg6aAZGJwFDMVNA/GpGFF93hXpG5KkN"
         crossorigin="anonymous"></script>

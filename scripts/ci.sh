@@ -49,6 +49,8 @@ validate_compose() {
     export CATALOG_BUNDLE_DIR="${PWD}"
     export CATALOG_HTTP_BIND=127.0.0.1:80
     export CATALOG_SEARCH_VOLUME=
+    export CATALOG_SENTRY_DSN=
+    export CATALOG_SENTRY_NETWORK_INTERNAL=true
     local environment domain rendered
     for environment in staging prod; do
         domain=catalog.comses.net
@@ -69,7 +71,11 @@ with open(sys.argv[1]) as config:
 services = project["services"]
 assert project["volumes"]["esdata8"]["name"] == f'{project["name"]}_esdata8'
 assert project["networks"]["archive_backend"]["internal"]
-assert all(set(spec["networks"]) == {"archive_backend"} for name, spec in services.items() if name != "nginx")
+assert project["networks"]["archive_telemetry"]["internal"]
+for name in ("db", "redis", "elasticsearch"):
+    assert set(services[name]["networks"]) == {"archive_backend"}
+for name in ("django", "scheduler"):
+    assert set(services[name]["networks"]) == {"archive_backend", "archive_telemetry"}
 assert set(services["nginx"]["networks"]) == {"archive_edge"}
 web = services["django"]
 assert web["environment"]["DJANGO_SETTINGS_MODULE"] == f"catalog.settings.{sys.argv[2]}"

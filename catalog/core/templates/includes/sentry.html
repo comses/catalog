@@ -1,0 +1,12 @@
+{% if sentry_dsn %}
+<script src="https://browser.sentry-cdn.com/10.71.0/bundle.min.js"
+        integrity="sha384-Z0GeEnLeg0yvo3LU6sdGDESgTZCwpVvZBIgcnddmSR+ovRPe8Esn+19CrZdcxC4Z"
+        crossorigin="anonymous"></script>
+<script>
+    Sentry.init({
+        dsn: '{{ sentry_dsn|escapejs }}',
+        environment: '{{ sentry_environment|escapejs }}',
+        release: 'catalog@{{ release_version|escapejs }}'
+    });
+</script>
+{% endif %}

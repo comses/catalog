@@ -13,6 +13,7 @@ import tarfile
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .common import (
     CatalogError,
@@ -259,6 +260,18 @@ class CandidateOperations(SearchOperations):
             inherited = {key: existing[key] for key in HOST_CANDIDATE_FIELDS if key in existing} if existing else {}
             if not active and not existing:
                 self.require_empty_runtime()
+            config = configparser.ConfigParser()
+            config.read(self.layout.secrets / "config.ini")
+            sentry_dsn = config.get("django", "SENTRY_DSN", fallback="")
+            if sentry_dsn:
+                sentry_url = urlsplit(sentry_dsn)
+                if (
+                    sentry_url.scheme != "https"
+                    or not sentry_url.hostname
+                    or not sentry_url.username
+                    or sentry_url.password is not None
+                ):
+                    raise CatalogError("SENTRY_DSN must be a public HTTPS Sentry DSN")
             citation_revision = self.require_clean_revision(revision)
             if citation_revision != manifest["citation_revision"]:
                 raise CatalogError("the Catalog gitlink does not match the manifest's Citation revision")
@@ -288,15 +301,14 @@ class CandidateOperations(SearchOperations):
                     )
                     if new_search and new_search != previous_support["elasticsearch"]:
                         search_volume = f"{host.project_name}_esdata-{candidate_id}"
-            config = configparser.ConfigParser()
-            config.read(self.layout.secrets / "config.ini")
             environment = os.environ.copy()
             environment.update(
                 COMPOSE_PROJECT_NAME=host.project_name,
                 CATALOG_IMAGE=image,
                 CATALOG_BUNDLE_REVISION=revision,
                 CATALOG_CONFIG_DIR=str(self.layout.secrets),
-                CATALOG_SENTRY_PUBLIC_DSN=config.get("django", "RAVEN_PUBLIC_DSN", fallback=""),
+                CATALOG_SENTRY_DSN=sentry_dsn,
+                CATALOG_SENTRY_NETWORK_INTERNAL="false" if sentry_dsn else "true",
                 CATALOG_SHARED_DIR=str(self.layout.shared),
                 CATALOG_BACKUP_DIR=str(self.layout.backups),
                 CATALOG_BUNDLE_DIR=str(release_dir),

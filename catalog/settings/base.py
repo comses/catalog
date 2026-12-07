@@ -14,8 +14,10 @@ import configparser
 import logging
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.contrib.messages import constants as messages
+from django.core.exceptions import ImproperlyConfigured
 
 DEBUG = False
 config = configparser.ConfigParser()
@@ -128,7 +130,7 @@ TEMPLATES = [
                 "django.template.context_processors.debug",
                 "django.template.context_processors.request",
                 "catalog.context_processors.debug",
-                "catalog.context_processors.sentry_public_dsn",
+                "catalog.context_processors.sentry",
             ],
         },
     },
@@ -242,9 +244,6 @@ BACKUP_ROOT = os.environ.get("CATALOG_BACKUP_ROOT", "/shared/backups")
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": True,
-    # Sentry is configured via sentry_sdk.init() (see SENTRY_DSN below); the
-    # sentry-sdk logging integration captures ERROR-level records that reach
-    # the root logger, replacing the old raven SentryHandler.
     "root": {
         "level": "INFO",
         "handlers": ["console"],
@@ -300,12 +299,18 @@ DISABLED_TEST_LOGLEVEL = logging.WARNING
 # DJANGO REST Framework's Pagination settings
 REST_FRAMEWORK = {"DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination", "PAGE_SIZE": 15}
 
-# Sentry (sentry-sdk replaces the abandoned client). The existing
-# RAVEN_* keys in /run/secrets/catalog_django_config are read as-is so no
-# deployment configuration changes are required; empty values simply leave
-# the client uninitialized (a no-op).
-SENTRY_DSN = config.get("django", "RAVEN_PRIVATE_DSN", fallback="")
-SENTRY_PUBLIC_DSN = config.get("django", "RAVEN_PUBLIC_DSN", fallback="")
+# The same public client key is used by Django and the browser.
+SENTRY_DSN = os.environ.get("CATALOG_SENTRY_DSN") or config.get("django", "SENTRY_DSN", fallback="")
+if SENTRY_DSN:
+    _sentry_url = urlsplit(SENTRY_DSN)
+    if (
+        _sentry_url.scheme != "https"
+        or not _sentry_url.hostname
+        or not _sentry_url.username
+        or _sentry_url.password is not None
+    ):
+        raise ImproperlyConfigured("SENTRY_DSN must be a public HTTPS Sentry DSN")
+SENTRY_ENVIRONMENT = os.environ.get("CATALOG_SENTRY_ENVIRONMENT", "development")
 
 SECRET_KEY = config.get("django", "SECRET_KEY")
 
@@ -316,7 +321,7 @@ def get_release_version():
     release_version_file = Path("release-version.txt")
     if release_version_file.is_file():
         with release_version_file.open() as f:
-            return f.read()
+            return f.read().strip()
     return "undefined"
 
 
@@ -327,4 +332,4 @@ RELEASE_VERSION = get_release_version()
 if SENTRY_DSN:
     import sentry_sdk
 
-    sentry_sdk.init(dsn=SENTRY_DSN)
+    sentry_sdk.init(dsn=SENTRY_DSN, environment=SENTRY_ENVIRONMENT, release=f"catalog@{RELEASE_VERSION}")

@@ -5,9 +5,10 @@ def debug(context):
     return {"DEBUG": settings.DEBUG}
 
 
-def sentry_public_dsn(context):
+def sentry(context):
     """Expose optional browser Sentry configuration to templates."""
     return {
-        "sentry_public_dsn": getattr(settings, "SENTRY_PUBLIC_DSN", ""),
+        "sentry_dsn": getattr(settings, "SENTRY_DSN", ""),
+        "sentry_environment": getattr(settings, "SENTRY_ENVIRONMENT", "development"),
         "release_version": getattr(settings, "RELEASE_VERSION", ""),
     }

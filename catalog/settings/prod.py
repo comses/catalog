@@ -6,7 +6,6 @@ DEBUG = False
 CSRF_COOKIE_SECURE = True
 SESSION_COOKIE_SECURE = True
 
-SENTRY_PUBLIC_DSN = os.environ.get("CATALOG_SENTRY_PUBLIC_DSN", SENTRY_PUBLIC_DSN)
 ARCHIVE_ONLY = True
 ROOT_URLCONF = "catalog.archive_urls"
 EMAIL_BACKEND = "django.core.mail.backends.dummy.EmailBackend"

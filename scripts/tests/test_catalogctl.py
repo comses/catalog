@@ -354,7 +354,7 @@ class ControllerTestCase(unittest.TestCase):
         old.write_text(
             "[db]\nNAME=comses_catalog\nPASSWORD=old-database-password\n\n"
             "[solr]\nCORE_NAME=catalog_core\n\n"
-            "[django]\nAUDIT_ACCOUNT_USERNAME=auditor\nRAVEN_PRIVATE_DSN=https://key@sentry.example/1\n"
+            "[django]\nAUDIT_ACCOUNT_USERNAME=auditor\nSENTRY_DSN=https://key@sentry.example/1\n"
             "RAVEN_PUBLIC_DSN=https://public@sentry.example/1\nSECRET_KEY=old-secret-key\n\n"
             "[email]\nEMAIL_HOST=smtp.example.org\nEMAIL_PORT=2525\nEMAIL_HOST_USER=mailer\n"
             'EMAIL_HOST_PASSWORD=p%%ss\nEMAIL_SUBJECT_PREFIX="[catalog]"\n',
@@ -365,7 +365,8 @@ class ControllerTestCase(unittest.TestCase):
 
         config = (self.layout.secrets / "config.ini").read_text(encoding="utf-8")
         self.assertNotIn("[email]", config)
-        self.assertIn("RAVEN_PRIVATE_DSN = https://key@sentry.example/1", config)
+        self.assertIn("SENTRY_DSN = https://key@sentry.example/1", config)
+        self.assertNotIn("RAVEN_PUBLIC_DSN", config)
         self.assertIn("SECRET_KEY = old-secret-key", config)
         self.assertNotIn("old-database-password", config)
         self.assertNotIn("[solr]", config)
@@ -579,7 +580,8 @@ class ControllerTestCase(unittest.TestCase):
         pull.assert_called_once_with(IMAGE, REVISION, CITATION)
         self.assertEqual(self.render_environment["COMPOSE_PROJECT_NAME"], "comses-catalog")
         self.assertEqual(self.render_environment["CATALOG_BACKUP_DIR"], str(self.layout.backups))
-        self.assertEqual(self.render_environment["CATALOG_SENTRY_PUBLIC_DSN"], "https://public.example/1")
+        self.assertEqual(self.render_environment["CATALOG_SENTRY_DSN"], "")
+        self.assertEqual(self.render_environment["CATALOG_SENTRY_NETWORK_INTERNAL"], "true")
         candidate = catalogctl.require_json(self.layout.candidate)
         self.assertEqual(candidate["manifest"], manifest)
         self.assertEqual(candidate["manifest_sha256"], catalogctl.sha256_file(manifest_path))
@@ -588,6 +590,33 @@ class ControllerTestCase(unittest.TestCase):
         self.assertEqual(candidate["drain_status"], "not_required")
         self.assertEqual(result["release_id"], RELEASE_ID)
         self.assertTrue(result["restore_required"])
+
+    def test_prepare_uses_the_shared_dsn_and_enables_telemetry_egress(self) -> None:
+        self.provision()
+        config = self.layout.secrets / "config.ini"
+        dsn = "https://public@sentry.example/1"
+        config.write_text(config.read_text().replace("SENTRY_DSN=", f"SENTRY_DSN={dsn}"))
+        manifest_path, _manifest = self.write_manifest()
+        with self.prepare_environment():
+            self.controller.prepare(manifest_path)
+
+        self.assertEqual(self.render_environment["CATALOG_SENTRY_DSN"], dsn)
+        self.assertEqual(self.render_environment["CATALOG_SENTRY_NETWORK_INTERNAL"], "false")
+
+    def test_prepare_rejects_a_private_dsn_before_rendering(self) -> None:
+        self.provision()
+        config = self.layout.secrets / "config.ini"
+        config.write_text(
+            config.read_text().replace("SENTRY_DSN=", "SENTRY_DSN=https://public:secret@sentry.example/1")
+        )
+        manifest_path, _manifest = self.write_manifest()
+        with (
+            self.prepare_environment(),
+            self.assertRaisesRegex(catalogctl.CatalogError, "must be a public HTTPS Sentry DSN"),
+        ):
+            self.controller.prepare(manifest_path)
+
+        self.assertFalse(self.layout.candidate.exists())
 
     def test_prepare_refuses_support_images_that_differ_from_the_manifest(self) -> None:
         self.provision()
