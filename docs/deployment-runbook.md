@@ -203,15 +203,21 @@ Run on the target host from a checkout containing `make deploy` after configurin
 
 If the host has no archive floor, the command verifies the requested release and pins its commit as the floor. It installs the selector from `origin/main` and reuses any existing floor if the selector needs to be reinstalled. To allow rollback to an earlier archive release, install the selector with that approved floor before the first automated deployment.
 
-After `publish-manifest` succeeds, set `RELEASE_COMMIT` on staging to the full Catalog commit SHA from GitHub. The deploy command adds the GHCR tag prefix automatically.
+To test an unreleased build after `publish-manifest` succeeds, set `RELEASE_COMMIT` to the full Catalog commit SHA from GitHub. The deploy command adds the GHCR tag prefix and fetches the companion manifest from private GHCR.
 
 ```sh
 make deploy TARGET=staging RELEASE="$RELEASE_COMMIT"
 ```
 
-Staging pulls the companion manifest from private GHCR. For older staging builds without a companion manifest, use a previously saved manifest or an unexpired historical Actions copy and run the manual phases below. Production takes the approved final GitHub Release tag as described in [Release to production](#6-release-to-production).
+After promotion succeeds, use the version tag to deploy the final release on staging. Run the command from a checkout that supports staging tags. An older checkout still accepts the full commit SHA.
 
-Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. The default profile backs up and drains the active installation, applies pending migrations, and prepares search and visualization data before activation. Eligible same-major PostgreSQL and Redis updates reuse validated search indexes. The command then activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). Finish the staging QA below before approving the manifest for production.
+```sh
+make deploy TARGET=staging RELEASE=v2026.12.1
+```
+
+Both hosts use the published GitHub Release manifest when given a version tag. For older staging builds without a companion manifest, use a previously saved manifest or an unexpired historical Actions copy and run the manual phases below. See [Release to production](#6-release-to-production) for the production command.
+
+Both targets verify the fixed host identity and the manifest's revision and image digest against the selected release. They check out the manifest revision in `/srv/apps/comses-catalog` and pull the image by digest. Run the command when the site can go offline. The default profile backs up and drains the active installation, applies pending migrations, and prepares search and visualization data before activation. Eligible same-major PostgreSQL and Redis updates reuse validated search indexes. The command then activates, validates, and prints the release report. An already active build is validated and reported without a new backup or drain. Before the first archive activation, confirm the upstream proxy restrictions are in place. If a phase fails, use `make status` in the canonical checkout and follow [Failures and recovery](#failures-and-recovery). For an unreleased build, finish staging QA before publishing the final release.
 
 ### Deploy image and dependency updates with `PROFILE=code`
 

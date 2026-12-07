@@ -174,6 +174,14 @@ class DeployTest(unittest.TestCase):
         self.http.assert_not_called()
         self.assertIsNone(self.installed_floor)
 
+    def test_staging_accepts_a_final_release_tag_and_uses_its_published_manifest(self):
+        self.deploy("staging", FINAL_TAG)
+        self.assertEqual(
+            self.http.call_args_list, [mock.call(FINAL_METADATA, timeout=30), mock.call(FINAL_ASSET, timeout=30)]
+        )
+        self.assertFalse(any(call.args[0][0] == "oras" for call in self.run.call_args_list))
+        self.assertIn("activate", self.phases)
+
     def test_release_without_search_volume_support_is_rejected_before_checkout(self):
         active = json.loads(self.layout.active.read_text())
         active["search_volume"] = "comses-catalog_esdata-candidate"
@@ -284,13 +292,20 @@ class DeployTest(unittest.TestCase):
         self.run.assert_not_called()
         self.http.assert_not_called()
 
-    def test_refuses_build_tags_for_production_and_final_tags_for_staging(self):
+    def test_refuses_build_tags_for_normal_production_deploys(self):
         for build in (TAG, REVISION):
             with self.subTest(build=build):
                 with self.assertRaisesRegex(CatalogError, "production requires an approved RELEASE"):
                     self.deploy("prod", build)
-        with self.assertRaisesRegex(CatalogError, "staging requires RELEASE"):
-            self.deploy("staging", FINAL_TAG)
+        self.lookup.assert_not_called()
+        self.run.assert_not_called()
+        self.http.assert_not_called()
+
+    def test_staging_rejects_invalid_release_selectors(self):
+        for release in ("sha-123", "v2026.12.1-rc.1"):
+            with self.subTest(release=release):
+                with self.assertRaisesRegex(CatalogError, "staging requires RELEASE"):
+                    self.deploy("staging", release)
         self.lookup.assert_not_called()
         self.run.assert_not_called()
         self.http.assert_not_called()

@@ -40,7 +40,7 @@ help:
 		'  release-version' \
 		'' \
 		'Release on a managed host:' \
-		'  make deploy TARGET=staging RELEASE=<full-commit>' \
+		'  make deploy TARGET=staging RELEASE=<full-commit|version-tag>' \
 		'  make deploy TARGET=prod RELEASE=vYYYY.MM[.N]' \
 		'  make deploy TARGET=prod RELEASE=<full-commit> EMERGENCY=1' \
 		'  Add PROFILE=code for compatible image and dependency updates.' \

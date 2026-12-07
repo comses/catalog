@@ -1,4 +1,4 @@
-"""Deploy a published Catalog release on an existing managed host."""
+"""Deploy a Catalog build or release on an existing managed host."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def oras_executable() -> str:
     return str(destination)
 
 
-def fetch_production_release(tag: str, path: Path) -> str:
+def fetch_final_release(tag: str, path: Path) -> str:
     url = f"https://api.github.com/repos/{REPOSITORY}/releases/tags/{tag}"
     with urlopen(url, timeout=30) as response:
         release = json.load(response)
@@ -111,7 +111,7 @@ def resolve_release(tag: str, directory: Path) -> tuple[Path, str, str]:
             check=True,
         )
     else:
-        revision = fetch_production_release(tag, path)
+        revision = fetch_final_release(tag, path)
 
     manifest, manifest_sha = load_manifest(path)
     if manifest["catalog_revision"] != revision or manifest["image"].split("@", 1)[0] != IMAGE_REPOSITORY:
@@ -213,11 +213,14 @@ def deploy(target: str, tag: str, destination: Path, *, emergency: bool = False,
         raise CatalogError("set TARGET=staging or TARGET=prod")
     build_revision = tag.removeprefix("sha-")
     is_build = REVISION_RE.fullmatch(build_revision) is not None
+    is_final_tag = FINAL_TAG_RE.fullmatch(tag) is not None
     if emergency and (target != "prod" or not is_build):
         raise CatalogError("EMERGENCY=1 requires TARGET=prod RELEASE=<full 40-character lowercase Git commit>")
-    if target == "staging" and not is_build:
-        raise CatalogError("staging requires RELEASE=<full 40-character lowercase Git commit>")
-    if target == "prod" and not emergency and not FINAL_TAG_RE.fullmatch(tag):
+    if target == "staging" and not (is_build or is_final_tag):
+        raise CatalogError(
+            "staging requires RELEASE=vYYYY.MM or RELEASE=vYYYY.MM.N, or a full 40-character lowercase Git commit"
+        )
+    if target == "prod" and not emergency and not is_final_tag:
         raise CatalogError(
             "production requires an approved RELEASE=vYYYY.MM or RELEASE=vYYYY.MM.N, or EMERGENCY=1 with a build SHA"
         )
