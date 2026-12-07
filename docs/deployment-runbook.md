@@ -345,8 +345,17 @@ scp "$DUMP" "${DUMP}.sha256" "${TARGET_SSH}:"
 ```
 
 On the host, check out the commit and provision the fixed identity.
-Set `HTTP_BIND` to the address the TLS proxy connects to: behind the CoMSES edge HAProxy that is the VM's private address on port 80, which `getent hosts model-catalog-01.staging.internal` (or `.production.internal`) prints.
-Leave it empty only for a TLS proxy on the same host.
+On CoMSES hosts, converge the Catalog host in the infrastructure inventory first.
+Ansible writes `host.env` with the environment and the private IPv4 bind for
+HAProxy. As the deploy user, read
+`/srv/apps/comses-catalog/docker/deploy/host.env` and confirm its identity and
+bind against inventory before running `make configure`. If the file is
+missing, finish infrastructure convergence first.
+On standalone hosts, `make configure` also writes `host.env` and defaults the
+bind to `127.0.0.1:80`. If the proxy connects to a different address, pass
+`HTTP_BIND=<address>:<port>` explicitly.
+
+Set `HOST_ID=staging` on staging or `HOST_ID=prod` on production.
 
 ```sh
 cd /srv/apps/comses-catalog || exit 1
@@ -354,15 +363,16 @@ MANIFEST="$HOME/release-manifest.json"
 "$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
 make storage-prepare
 make storage-preflight
-make configure HOST_ID=staging HTTP_BIND='<private-address>:80'
+make configure HOST_ID="${HOST_ID:?set the deployment host identity}"
 "${EDITOR:-vi}" /srv/apps/comses-catalog/docker/secrets/config.ini
 make host-check
 ```
 
 `storage-prepare` creates the owner-only directories under `docker/` as the operator and never touches the backups root.
 `storage-preflight` changes nothing: it confirms the `/srv` mount, the canonical checkout, those directories, the infrastructure's backups directory, and the kernel setting, so a host the infrastructure has not converged fails here rather than later.
-`configure` runs as the operator, writes the fixed identity, and generates the database and Django secrets once; it is idempotent and refuses to change a host from staging to production or back.
-A later run keeps the recorded HTTP bind unless `HTTP_BIND` names a different one.
+`configure` runs as the operator and generates the database and Django secrets
+once. It checks that any existing host identity matches `HOST_ID` and reuses
+the recorded HTTP bind when the command omits `HTTP_BIND`.
 Revoke legacy SMTP credentials after retiring the mail-enabled installation.
 
 Restore and activate:
@@ -399,6 +409,10 @@ Replace the legacy containers after verifying the final dump. Keep the PostgreSQ
 
 ### Prepare while the old site serves
 
+Converge the target CoMSES host through Ansible and confirm its inventory
+identity and bind in `/srv/apps/comses-catalog/docker/deploy/host.env`.
+Finish convergence before continuing if the file is missing.
+
 Download `release-manifest.json` from **Assets** on the approved GitHub
 Release. Compare its SHA-256 with the staging report, copy it to
 `$HOME/release-manifest.json` on the target host, and install the release
@@ -424,12 +438,13 @@ MANIFEST="$HOME/release-manifest.json"
 "$HOME/.local/bin/catalog-checkout-archive" "$MANIFEST" || exit 1
 make storage-prepare &&
 make storage-preflight &&
-make configure HOST_ID="${HOST_ID:?set the cutover host identity}" HTTP_BIND='<private-address>:80' IMPORT_CONFIG="$PWD/deploy/conf/config.ini" &&
+make configure HOST_ID="${HOST_ID:?set the cutover host identity}" IMPORT_CONFIG="$PWD/deploy/conf/config.ini" &&
 make host-check &&
 make prepare MANIFEST="$MANIFEST"
 ```
 
 `storage-preflight` fails until the infrastructure has converged the host with Catalog's backups directory and kernel setting; that convergence belongs before the window.
+For a standalone cutover host, add `HTTP_BIND=<address>:<port>` to `make configure` if the proxy uses an address other than loopback.
 
 Before the downtime window, converge the host logging configuration and verify the deploy account can write to `/srv/logs/comses_model_catalog/cutover`.
 
@@ -674,8 +689,10 @@ After a reboot every container of the active release restarts on its own; nginx 
 Hosts always use Compose project `comses-catalog`, as the CoMSES infrastructure declares; local development uses `catalog`.
 Database and search volumes are named volumes under `/srv/docker` and are never deleted by release phases.
 
-Nginx publishes on `127.0.0.1:80` by default.
-To change it, rerun `make configure` with the same `HOST_ID` and an explicit `HTTP_BIND=<address>:<port>`; the new bind applies from the next release.
+On CoMSES hosts, Ansible sets the nginx bind in `host.env` from inventory.
+On standalone hosts, the bind defaults to `127.0.0.1:80`. To change it, rerun
+`make configure` with the same `HOST_ID` and an explicit `HTTP_BIND=<address>:<port>`.
+The new bind applies when preparing and activating a subsequent release.
 
 ### Sentry
 
