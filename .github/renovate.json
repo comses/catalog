@@ -1,13 +1,59 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "enabledManagers": ["dockerfile", "docker-compose"],
+  "timezone": "America/Phoenix",
+  "schedule": ["* 0-5 * * 1"],
+  "enabledManagers": ["dockerfile", "docker-compose", "pep621"],
   "dockerfile": {
     "managerFilePatterns": ["/^deploy\\/images\\/django\\.Dockerfile$/"]
   },
   "docker-compose": {
     "managerFilePatterns": ["/^(base|dev|staging|prod)\\.yml$/"]
   },
-  "ignoreDeps": ["comses/catalog/dev"],
+  "ignoreDeps": ["comses/catalog/dev", "citation"],
   "pinDigests": true,
-  "automerge": false
+  "automerge": false,
+  "cloneSubmodules": true,
+  "ignorePaths": ["**/node_modules/**", "**/bower_components/**", "citation/**"],
+  "packageRules": [
+    {
+      "matchDatasources": ["pypi"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["pyproject.toml"],
+      "matchDepTypes": ["project.dependencies"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "Catalog Python runtime patches"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["pyproject.toml"],
+      "matchDepTypes": ["dependency-groups"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "Catalog Python development dependencies"
+    },
+    {
+      "description": "Review dependencies shared by Catalog and Citation individually",
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["pyproject.toml"],
+      "matchPackageNames": [
+        "coverage",
+        "coveralls",
+        "django",
+        "django-extensions",
+        "django-model-utils",
+        "djangorestframework",
+        "invoke",
+        "ipython",
+        "pandas",
+        "psycopg2-binary",
+        "requests",
+        "ruff"
+      ],
+      "groupName": null
+    }
+  ]
 }
