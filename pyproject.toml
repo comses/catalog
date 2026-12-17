@@ -63,7 +63,7 @@ dev = [
   "ipython",
   # Shared with citation - constraint follows citation/pyproject.toml exactly.
   "invoke~=3.0.3",
-  "ruff==0.17.6",
+  "ruff==0.17.7",
 ]
 
 [tool.uv.sources]
