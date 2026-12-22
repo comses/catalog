@@ -12,7 +12,7 @@ services:
       retries: 5
       start_period: 5s
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26@sha256:d71769f4e1145dca3794a04ddcd67e12f1299048b3232025e55feda799904a5d
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0@sha256:af6b869f3145a0f58406a780a6a212e50f54ab52f7eee94b402790d45858cb17
     # Settings live here rather than in a bind-mounted file from the release
     # bundle, so a new release does not restart Elasticsearch.
     environment:
